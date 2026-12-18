@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../http-errors.php';
+
 function adminRequireAccess(PDO $pdo): array
 {
     if (!isset($_SESSION["user_id"])) {
@@ -17,8 +19,7 @@ function adminRequireAccess(PDO $pdo): array
     $admin = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$admin || $admin["role"] !== "admin" || $admin["status"] !== "active") {
-        http_response_code(403);
-        exit("You do not have permission to access this page.");
+        renderForbiddenPage();
     }
 
     if (empty($_SESSION["csrf_token"])) {
