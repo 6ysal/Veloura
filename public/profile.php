@@ -3,6 +3,7 @@ require_once __DIR__ . '/../config/session.php';
 startAppSession();
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../app/validation.php';
 
 $userId = requireActiveAccount($pdo, "../app/auth/login.php");
 
@@ -33,15 +34,14 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $csrfToken = $_POST["csrf_token"] ?? "";
 
     $name = is_string($name) ? trim($name) : "";
-    $phone = is_string($phone) ? trim($phone) : "";
+    $phone = is_string($phone) ? $phone : "";
 
     if (!is_string($csrfToken) || !hash_equals($_SESSION["csrf_token"], $csrfToken)) {
         $error = "Your session expired. Please refresh the page and try again.";
-    } elseif (
-        preg_match('/\A.{1,150}\z/us', $name) !== 1 ||
-        !preg_match('/\A[0-9+\-\s()]{7,20}\z/D', $phone)
-    ) {
-        $error = "Enter a valid name and phone number.";
+    } elseif (preg_match('/\A.{1,150}\z/us', $name) !== 1) {
+        $error = "Enter a valid name.";
+    } elseif (!isValidEgyptianMobileNumber($phone)) {
+        $error = "Please enter a valid 11-digit Egyptian mobile number starting with 010, 011, 012 or 015.";
     } else {
         $profile["full_name"] = $name;
         $profile["phone"] = $phone;
@@ -122,6 +122,7 @@ $orderStatusSteps = [
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>My Profile | VELOURA</title>
     <link rel="stylesheet" href="assets/css/style.css?v=2">
+    <script src="assets/js/egyptian-mobile-validation.js" defer></script>
 </head>
 <body>
 
@@ -204,16 +205,24 @@ $orderStatusSteps = [
                     </div>
 
                     <div class="profile-form-group">
-                        <label for="phone">Phone number</label>
+                        <div class="phone-label-row">
+                            <label for="phone">Phone number</label>
+                            <span class="egypt-phone-flag" role="img" aria-label="Egypt">🇪🇬</span>
+                        </div>
                         <input
                             type="tel"
                             id="phone"
                             name="phone"
                             autocomplete="tel"
-                            maxlength="20"
+                            inputmode="numeric"
+                            pattern="01[0125][0-9]{8}"
+                            title="Please enter a valid 11-digit Egyptian mobile number starting with 010, 011, 012 or 015."
+                            aria-describedby="profile-phone-error"
+                            data-egyptian-mobile
                             value="<?= htmlspecialchars($profile["phone"] ?? "", ENT_QUOTES, 'UTF-8') ?>"
                             required
                         >
+                        <small id="profile-phone-error" class="phone-validation-message" aria-live="polite"></small>
                     </div>
 
                     <button type="submit">Save Changes</button>

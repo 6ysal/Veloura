@@ -909,6 +909,45 @@ input {
     text-transform: uppercase;
 }
 
+.phone-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.checkout-form-group .phone-label-row {
+    margin-bottom: 8px;
+}
+
+.checkout-form-group .phone-label-row label {
+    margin-bottom: 0;
+}
+
+.egypt-phone-flag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    padding: 2px 5px;
+    border-radius: 12px;
+    background: var(--cream);
+    font-size: 14px;
+    line-height: 1.2;
+}
+
+.phone-validation-message {
+    display: block;
+    margin-top: 5px;
+    color: #914c50;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.phone-validation-message:empty {
+    display: none;
+}
+
 .profile-form-group input {
     min-height: 52px;
     padding: 13px 15px;

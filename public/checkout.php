@@ -5,6 +5,7 @@ startAppSession();
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../app/coupons.php';
+require_once __DIR__ . '/../app/validation.php';
 
 $userId = requireActiveAccount($pdo, "../app/auth/login.php");
 
@@ -116,21 +117,20 @@ if (
         $shippingAddressInput = $_POST["shipping_address"] ?? "";
         $paymentMethodInput = $_POST["payment_method"] ?? "";
         $shippingName = is_string($shippingNameInput) ? trim($shippingNameInput) : "";
-        $shippingPhone = is_string($shippingPhoneInput) ? trim($shippingPhoneInput) : "";
+        $shippingPhone = is_string($shippingPhoneInput) ? $shippingPhoneInput : "";
         $shippingAddress = is_string($shippingAddressInput) ? trim($shippingAddressInput) : "";
         $paymentMethod = is_string($paymentMethodInput) ? $paymentMethodInput : "";
 
         if (
             preg_match('/\A.{1,150}\z/us', $shippingName) !== 1 ||
-            $shippingPhone === "" ||
             $shippingAddress === "" ||
             strlen($shippingAddress) > 2000
         ) {
             $error = "Please enter valid shipping information.";
         } elseif (
-            !preg_match('/^[0-9+\-\s]{7,20}$/', $shippingPhone)
+            !isValidEgyptianMobileNumber($shippingPhone)
         ) {
-            $error = "Please enter a valid phone number.";
+            $error = "Please enter a valid 11-digit Egyptian mobile number starting with 010, 011, 012 or 015.";
         } elseif (
             !in_array($paymentMethod, ["cash_on_delivery", "store_credit"], true)
         ) {
@@ -590,6 +590,7 @@ $credit = (float) $stmt->fetchColumn();
     <title>Checkout | VELOURA</title>
 
     <link rel="stylesheet" href="assets/css/style.css?v=2">
+    <script src="assets/js/egyptian-mobile-validation.js" defer></script>
 
     <style>
         .checkout-page {
@@ -867,15 +868,20 @@ $credit = (float) $stmt->fetchColumn();
                             </div>
 
                             <div class="checkout-form-group">
-                                <label for="shipping_phone">
-                                    Phone Number
-                                </label>
+                                <div class="phone-label-row">
+                                    <label for="shipping_phone">Phone Number</label>
+                                    <span class="egypt-phone-flag" role="img" aria-label="Egypt">🇪🇬</span>
+                                </div>
 
                                 <input
                                     type="tel"
                                     id="shipping_phone"
                                     name="shipping_phone"
-                                    maxlength="20"
+                                    inputmode="numeric"
+                                    pattern="01[0125][0-9]{8}"
+                                    title="Please enter a valid 11-digit Egyptian mobile number starting with 010, 011, 012 or 015."
+                                    aria-describedby="checkout-phone-error"
+                                    data-egyptian-mobile
                                     value="<?= htmlspecialchars(
                                         is_string($_POST["shipping_phone"] ?? null) ? $_POST["shipping_phone"] : "",
                                         ENT_QUOTES,
@@ -883,6 +889,7 @@ $credit = (float) $stmt->fetchColumn();
                                     ) ?>"
                                     required
                                 >
+                                <small id="checkout-phone-error" class="phone-validation-message" aria-live="polite"></small>
                             </div>
 
                             <div class="checkout-form-group">
