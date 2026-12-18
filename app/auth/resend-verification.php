@@ -4,15 +4,12 @@ require_once __DIR__ . '/../../config/session.php';
 startAppSession();
 
 require_once __DIR__ . '/../../config/database.php';
-
-if (empty($_SESSION["csrf_token"])) {
-    $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
-}
+require_once __DIR__ . '/verification.php';
 
 $message = "";
 $error = "";
 
-if ($_SERVER["REQUEST_METHOD"] === "POST") {
+if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST") {
     $emailInput = $_POST["email"] ?? "";
     $csrfToken = $_POST["csrf_token"] ?? "";
     $email = is_string($emailInput) ? trim($emailInput) : "";
@@ -22,7 +19,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     } elseif (strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = "Enter a valid email address.";
     } else {
+        $verificationToken = null;
+
         try {
+            $pdo->beginTransaction();
+
             $userStmt = $pdo->prepare("
                 SELECT id
                 FROM users
@@ -30,48 +31,54 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                   AND email_verified_at IS NULL
                   AND status = 'active'
                 LIMIT 1
+                FOR UPDATE
             ");
             $userStmt->execute(["email" => $email]);
-            $user = $userStmt->fetch();
+            $user = $userStmt->fetch(PDO::FETCH_ASSOC);
 
             if ($user) {
-                $token = bin2hex(random_bytes(32));
-                $tokenStmt = $pdo->prepare("
-                    INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
-                    VALUES (:user_id, :token_hash, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR))
-                    ON DUPLICATE KEY UPDATE
-                        token_hash = VALUES(token_hash),
-                        expires_at = VALUES(expires_at),
-                        created_at = CURRENT_TIMESTAMP
+                $cooldownStmt = $pdo->prepare("
+                    SELECT created_at > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 60 SECOND)
+                    FROM email_verification_tokens
+                    WHERE user_id = :user_id
+                    LIMIT 1
+                    FOR UPDATE
                 ");
-                $tokenStmt->execute([
-                    "user_id" => $user["id"],
-                    "token_hash" => hash("sha256", $token)
-                ]);
+                $cooldownStmt->execute(["user_id" => $user["id"]]);
+                $isCoolingDown = $cooldownStmt->fetchColumn();
 
-                require_once __DIR__ . '/../../config/mailer.php';
-                $verifyUrl = getAppBaseUrl()
-                    . "/app/auth/verify.php?token="
-                    . rawurlencode($token);
-                $safeUrl = htmlspecialchars($verifyUrl, ENT_QUOTES, 'UTF-8');
-
-                sendAppEmail(
-                    $email,
-                    "Verify your VELOURA account",
-                    "<p><a href=\"{$safeUrl}\">Verify your email address</a></p><p>This link expires in 24 hours.</p>",
-                    "Verify your VELOURA email address: {$verifyUrl}\nThis link expires in 24 hours."
-                );
+                if ($isCoolingDown === false || !(bool) $isCoolingDown) {
+                    $verificationToken = issueEmailVerificationToken(
+                        $pdo,
+                        (int) $user["id"]
+                    );
+                }
             }
 
-            $message = "If an unverified account exists for that address, a verification email has been sent.";
-        } catch (PDOException $e) {
-            error_log("Verification resend database error: " . $e->getMessage());
+            $pdo->commit();
+
+            if ($user && $verificationToken !== null) {
+                try {
+                    sendEmailVerificationLink($email, $verificationToken);
+                } catch (Throwable $e) {
+                    $error = "We couldn't send the email right now. If it does not arrive, wait at least 60 seconds before trying again.";
+                }
+            }
+
+            if ($error === "") {
+                $message = "If an unverified account exists and is eligible for a new link, an email will be sent. If it does not arrive, wait at least 60 seconds before trying again.";
+            }
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             $error = "We couldn't process the request right now. Please try again later.";
-        } catch (RuntimeException $e) {
-            error_log("Verification resend failed: " . $e->getMessage());
-            $error = "We couldn't send the email. Check the SMTP configuration and try again.";
         }
     }
+} elseif (($_SERVER["REQUEST_METHOD"] ?? "GET") !== "GET") {
+    header("Allow: GET, POST");
+    http_response_code(405);
+    exit("Method not allowed.");
 }
 ?>
 

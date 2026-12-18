@@ -5,6 +5,7 @@ require_once __DIR__ . '/../../config/session.php';
 startAppSession();
 
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/verification.php';
 
 if (isset($_SESSION["user_id"])) {
     header("Location: ../../public/index.php");
@@ -16,6 +17,7 @@ if (empty($_SESSION["csrf_token"])) {
 }
 
 $message = "";
+$showResendLink = false;
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $nameInput = $_POST["name"] ?? "";
@@ -58,13 +60,14 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             $message = "This email is already registered.";
         } else {
             $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+            $verificationToken = null;
 
             try {
                 $pdo->beginTransaction();
 
                 $insertUser = $pdo->prepare("
                     INSERT INTO users (full_name, email, password_hash, email_verified_at)
-                    VALUES (:full_name, :email, :password_hash, UTC_TIMESTAMP())
+                    VALUES (:full_name, :email, :password_hash, NULL)
                 ");
                 $insertUser->execute([
                     "full_name" => $name,
@@ -72,17 +75,17 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     "password_hash" => $passwordHash
                 ]);
                 $userId = (int) $pdo->lastInsertId();
+                $verificationToken = issueEmailVerificationToken($pdo, $userId);
                 $pdo->commit();
 
-                session_regenerate_id(true);
-                $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
-                $_SESSION["user_id"] = $userId;
-                $_SESSION["user_name"] = $name;
-                $_SESSION["user_email"] = $email;
-                $_SESSION["user_role"] = "customer";
+                try {
+                    sendEmailVerificationLink($email, $verificationToken);
+                    $message = "Your account was created. Check your email for a verification link that expires in 15 minutes.";
+                } catch (Throwable $e) {
+                    $message = "Your account was created, but we couldn't send the verification email right now. Use the resend link below to try again.";
+                }
 
-                header("Location: ../../public/index.php");
-                exit;
+                $showResendLink = true;
             } catch (PDOException $e) {
                 if ($pdo->inTransaction()) {
                     $pdo->rollBack();
@@ -91,9 +94,13 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 if ($e->getCode() === "23000") {
                     $message = "This email is already registered.";
                 } else {
-                    error_log("Registration failed: " . $e->getMessage());
                     $message = "We couldn't create your account right now. Please try again later.";
                 }
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                $message = "We couldn't create your account right now. Please try again later.";
             }
         }
     }
@@ -152,6 +159,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     <div class="auth-alert">
                         <?php echo htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?>
                     </div>
+                <?php endif; ?>
+
+                <?php if ($showResendLink): ?>
+                    <p class="auth-switch">
+                        <a href="resend-verification.php">Resend verification email</a>
+                    </p>
                 <?php endif; ?>
 
                     <form method="POST" action="" class="auth-form">
