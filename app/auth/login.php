@@ -11,7 +11,9 @@ if (isset($_SESSION["user_id"])) {
     exit;
 }
 
-$message = "";
+$message = ($_GET["expired"] ?? "") === "1"
+    ? APP_SESSION_EXPIRED_MESSAGE
+    : "";
 $needsVerification = false;
 if (empty($_SESSION["csrf_token"])) {
     $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
@@ -66,6 +68,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 $_SESSION["user_name"] = $user["full_name"];
                 $_SESSION["user_email"] = $user["email"];
                 $_SESSION["user_role"] = $user["role"];
+                $_SESSION["authenticated_at"] = time();
+                $_SESSION["last_activity"] = $_SESSION["authenticated_at"];
 
                 $destination = $user["role"] === "admin"
                     ? "../../public/admin.php"
