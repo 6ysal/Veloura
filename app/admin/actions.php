@@ -569,14 +569,39 @@ function adminSaveCoupon(PDO $pdo, int $adminId, string $action): string
 function adminDeleteCoupon(PDO $pdo, int $adminId): string
 {
     $couponId = adminPositiveId("coupon_id");
-    $stmt = $pdo->prepare("
-        UPDATE coupons SET status = 'inactive' WHERE id = :id
-    ");
-    $stmt->execute(["id" => $couponId]);
-    if ($stmt->rowCount() !== 1) {
-        throw new DomainException("The selected coupon was not found or is already inactive.");
+    if ($pdo->inTransaction()) {
+        throw new LogicException("Coupon archiving cannot run inside an existing transaction.");
     }
-    adminAudit($pdo, $adminId, "archive_coupon", "coupon", $couponId);
+
+    try {
+        if (!$pdo->beginTransaction()) {
+            throw new RuntimeException("The coupon archive transaction could not be started.");
+        }
+
+        $stmt = $pdo->prepare("
+            UPDATE coupons
+            SET status = 'inactive'
+            WHERE id = :id AND status = 'active'
+        ");
+        if ($stmt === false || !$stmt->execute(["id" => $couponId])) {
+            throw new RuntimeException("The coupon could not be archived.");
+        }
+        if ($stmt->rowCount() !== 1) {
+            throw new DomainException("The selected coupon was not found or is already inactive.");
+        }
+
+        adminAudit($pdo, $adminId, "archive_coupon", "coupon", $couponId);
+
+        if (!$pdo->commit()) {
+            throw new RuntimeException("The coupon archive transaction could not be committed.");
+        }
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+
     return "Coupon archived. Order and newsletter history was preserved.";
 }
 

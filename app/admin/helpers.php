@@ -93,6 +93,9 @@ function adminAudit(
         VALUES
             (:admin_user_id, :action, :entity_type, :entity_id, :details, :ip_address)
     ");
+    if ($stmt === false) {
+        throw new RuntimeException("The administrative audit record could not be prepared.");
+    }
     $encodedDetails = $details === []
         ? null
         : json_encode($details, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -117,7 +120,9 @@ function adminAudit(
         $ipAddress,
         $ipAddress === null ? PDO::PARAM_NULL : PDO::PARAM_STR
     );
-    $stmt->execute();
+    if (!$stmt->execute()) {
+        throw new RuntimeException("The administrative audit record could not be saved.");
+    }
 }
 
 function adminFetchPage(
