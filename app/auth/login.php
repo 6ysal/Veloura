@@ -11,9 +11,12 @@ if (isset($_SESSION["user_id"])) {
     exit;
 }
 
-$message = ($_GET["expired"] ?? "") === "1"
-    ? APP_SESSION_EXPIRED_MESSAGE
-    : "";
+$message = "";
+if (($_GET["permissions_changed"] ?? "") === "1") {
+    $message = APP_SESSION_PERMISSIONS_CHANGED_MESSAGE;
+} elseif (($_GET["expired"] ?? "") === "1") {
+    $message = APP_SESSION_EXPIRED_MESSAGE;
+}
 $needsVerification = false;
 if (empty($_SESSION["csrf_token"])) {
     $_SESSION["csrf_token"] = bin2hex(random_bytes(32));

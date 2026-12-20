@@ -10,7 +10,7 @@ function adminRequireAccess(PDO $pdo): array
     }
 
     $stmt = $pdo->prepare("
-        SELECT id, full_name, email, role, status
+        SELECT id, full_name, email, role, status, email_verified_at
         FROM users
         WHERE id = :user_id
         LIMIT 1
@@ -18,7 +18,15 @@ function adminRequireAccess(PDO $pdo): array
     $stmt->execute(["user_id" => (int) $_SESSION["user_id"]]);
     $admin = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    if (!$admin || $admin["role"] !== "admin" || $admin["status"] !== "active") {
+    if (!isAppAccountEligible($admin)) {
+        destroyAppSession();
+        header("Location: ../app/auth/login.php");
+        exit;
+    }
+
+    requireAppSessionRoleMatch($admin["role"] ?? null);
+
+    if ($admin["role"] !== "admin") {
         renderForbiddenPage();
     }
 

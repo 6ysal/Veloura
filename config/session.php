@@ -7,6 +7,7 @@ const APP_SESSION_TIMEOUTS = [
 ];
 
 const APP_SESSION_EXPIRED_MESSAGE = "Your session has expired due to inactivity. Please sign in again.";
+const APP_SESSION_PERMISSIONS_CHANGED_MESSAGE = "Your account permissions have changed. Please sign in again.";
 
 function startAppSession(): void
 {
@@ -29,10 +30,17 @@ function startAppSession(): void
         session_start();
     }
 
-    if (array_key_exists("user_id", $_SESSION) && updateAppSessionActivity($_SESSION, time())) {
-        destroyAppSession();
-        header("Location: " . appSessionExpiredLoginPath());
-        exit;
+    if (array_key_exists("user_id", $_SESSION)) {
+        $sessionRole = $_SESSION["user_role"] ?? null;
+        if (!isValidAppSessionRole($sessionRole)) {
+            invalidateAppSessionForPermissionsChange();
+        }
+
+        if (updateAppSessionActivity($_SESSION, time())) {
+            destroyAppSession();
+            header("Location: " . appSessionExpiredLoginPath());
+            exit;
+        }
     }
 
     if (empty($_SESSION["csrf_token"])) {
@@ -87,6 +95,40 @@ function updateAppSessionActivity(array &$session, int $now): bool
     return false;
 }
 
+function isValidAppSessionRole(mixed $role): bool
+{
+    return is_string($role) && isset(APP_SESSION_TIMEOUTS[$role]);
+}
+
+function appSessionRolesMatch(string $databaseRole, mixed $sessionRole): bool
+{
+    return isValidAppSessionRole($databaseRole)
+        && isValidAppSessionRole($sessionRole)
+        && hash_equals($databaseRole, $sessionRole);
+}
+
+function isAppAccountEligible(mixed $account): bool
+{
+    return is_array($account)
+        && ($account["status"] ?? null) === "active"
+        && ($account["email_verified_at"] ?? null) !== null;
+}
+
+function requireAppSessionRoleMatch(mixed $databaseRole): void
+{
+    $sessionRole = $_SESSION["user_role"] ?? null;
+    if (!is_string($databaseRole) || !appSessionRolesMatch($databaseRole, $sessionRole)) {
+        invalidateAppSessionForPermissionsChange();
+    }
+}
+
+function invalidateAppSessionForPermissionsChange(): never
+{
+    destroyAppSession();
+    header("Location: " . appSessionPermissionsChangedLoginPath());
+    exit;
+}
+
 function destroyAppSession(): void
 {
     if (session_status() !== PHP_SESSION_ACTIVE) {
@@ -118,6 +160,14 @@ function appSessionExpiredLoginPath(): string
         : "../app/auth/login.php?expired=1";
 }
 
+function appSessionPermissionsChangedLoginPath(): string
+{
+    $scriptName = str_replace("\\", "/", (string) ($_SERVER["SCRIPT_NAME"] ?? ""));
+    return str_contains($scriptName, "/app/auth/")
+        ? "login.php?permissions_changed=1"
+        : "../app/auth/login.php?permissions_changed=1";
+}
+
 function requireActiveAccount(PDO $pdo, string $loginPath): int
 {
     $userId = filter_var($_SESSION["user_id"] ?? null, FILTER_VALIDATE_INT);
@@ -127,7 +177,7 @@ function requireActiveAccount(PDO $pdo, string $loginPath): int
     }
 
     $stmt = $pdo->prepare("
-        SELECT status, email_verified_at
+        SELECT role, status, email_verified_at
         FROM users
         WHERE id = :user_id
         LIMIT 1
@@ -135,11 +185,13 @@ function requireActiveAccount(PDO $pdo, string $loginPath): int
     $stmt->execute(["user_id" => $userId]);
     $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    if (!$user || $user["status"] !== "active" || $user["email_verified_at"] === null) {
+    if (!isAppAccountEligible($user)) {
         destroyAppSession();
         header("Location: " . $loginPath);
         exit;
     }
+
+    requireAppSessionRoleMatch($user["role"] ?? null);
 
     return (int) $userId;
 }
