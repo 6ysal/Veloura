@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(30) NOT NULL DEFAULT 'customer',
     status VARCHAR(30) NOT NULL DEFAULT 'active',
+    session_version INT UNSIGNED NOT NULL DEFAULT 1,
     store_credit DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
@@ -227,6 +228,40 @@ CREATE TABLE IF NOT EXISTS store_settings (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (setting_key)
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version VARCHAR(100) NOT NULL,
+    applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (version)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+    bucket CHAR(64) NOT NULL,
+    hits INT UNSIGNED NOT NULL DEFAULT 0,
+    window_start DATETIME NOT NULL,
+    PRIMARY KEY (bucket),
+    KEY rate_limits_window_idx (window_start)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS security_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    event_type VARCHAR(60) NOT NULL,
+    severity VARCHAR(10) NOT NULL DEFAULT 'info',
+    user_id BIGINT UNSIGNED NULL,
+    ip_address VARCHAR(45) NULL,
+    user_agent VARCHAR(255) NULL,
+    details TEXT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY security_events_type_created_idx (event_type, created_at),
+    KEY security_events_user_idx (user_id, created_at),
+    CONSTRAINT security_events_user_fk
+        FOREIGN KEY (user_id) REFERENCES users (id)
+        ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+INSERT IGNORE INTO schema_migrations (version)
+VALUES ('20261218_security_foundation');
 
 INSERT IGNORE INTO store_settings (setting_key, setting_value) VALUES
     ('shipping_fee', '50'),
