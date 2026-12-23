@@ -1,6 +1,8 @@
 <?php
 
 require_once __DIR__ . '/../http-errors.php';
+require_once __DIR__ . '/../security/events.php';
+require_once __DIR__ . '/../security/authorization.php';
 
 function adminRequireAccess(PDO $pdo): array
 {
@@ -9,14 +11,18 @@ function adminRequireAccess(PDO $pdo): array
         exit;
     }
 
-    $stmt = $pdo->prepare("
-        SELECT id, full_name, email, role, status, email_verified_at
-        FROM users
-        WHERE id = :user_id
-        LIMIT 1
-    ");
-    $stmt->execute(["user_id" => (int) $_SESSION["user_id"]]);
-    $admin = $stmt->fetch(PDO::FETCH_ASSOC);
+    try {
+        $stmt = $pdo->prepare("
+            SELECT id, full_name, email, role, status, email_verified_at, session_version
+            FROM users
+            WHERE id = :user_id
+            LIMIT 1
+        ");
+        $stmt->execute(["user_id" => (int) $_SESSION["user_id"]]);
+        $admin = $stmt->fetch(PDO::FETCH_ASSOC);
+    } catch (PDOException) {
+        invalidateAppSessionForPermissionsChange();
+    }
 
     if (!isAppAccountEligible($admin)) {
         destroyAppSession();
@@ -25,8 +31,10 @@ function adminRequireAccess(PDO $pdo): array
     }
 
     requireAppSessionRoleMatch($admin["role"] ?? null);
+    requireAppSessionVersionMatch($admin["session_version"] ?? null);
 
     if ($admin["role"] !== "admin") {
+        recordAppSecurityEventSafely($pdo, "authorization_denied", (int) $admin["id"], "warning");
         renderForbiddenPage();
     }
 
@@ -49,6 +57,117 @@ function adminCsrfField(): string
         adminEscape($_SESSION["csrf_token"]) . '">';
 }
 
+function adminOrderCancellationConfirmationToken(int $adminId, int $orderId): string
+{
+    if ($adminId <= 0 || $orderId <= 0 || !is_string($_SESSION["csrf_token"] ?? null)) {
+        throw new InvalidArgumentException("An authenticated administrator session is required.");
+    }
+
+    $expiresAt = time() + 300;
+    $message = "order-cancellation|" . $adminId . "|" . $orderId . "|" . $expiresAt;
+    $signature = hash_hmac("sha256", $message, $_SESSION["csrf_token"]);
+
+    return $expiresAt . "." . $signature;
+}
+
+function adminOrderCancellationConfirmationIsValid(
+    int $adminId,
+    int $orderId,
+    string $token
+): bool {
+    if (
+        $adminId <= 0 ||
+        $orderId <= 0 ||
+        !is_string($_SESSION["csrf_token"] ?? null) ||
+        !preg_match('/\A([0-9]{10})\.([a-f0-9]{64})\z/D', $token, $matches)
+    ) {
+        return false;
+    }
+
+    $expiresAt = (int) $matches[1];
+    if ($expiresAt < time() || $expiresAt > time() + 300) {
+        return false;
+    }
+
+    $message = "order-cancellation|" . $adminId . "|" . $orderId . "|" . $expiresAt;
+    $expectedSignature = hash_hmac("sha256", $message, $_SESSION["csrf_token"]);
+    $tokenHash = hash("sha256", $token);
+    $used = $_SESSION["admin_cancel_confirmation_used"] ?? [];
+
+    if (!is_array($used) || isset($used[$tokenHash])) {
+        return false;
+    }
+
+    return hash_equals($expectedSignature, $matches[2]);
+}
+
+function adminConsumeOrderCancellationConfirmation(int $orderId, string $token): void
+{
+    $tokenParts = explode(".", $token, 2);
+    if (count($tokenParts) !== 2) {
+        return;
+    }
+
+    $now = time();
+    $used = $_SESSION["admin_cancel_confirmation_used"] ?? [];
+    if (!is_array($used)) {
+        $used = [];
+    }
+    foreach ($used as $hash => $expiresAt) {
+        if (!is_int($expiresAt) || $expiresAt < $now) {
+            unset($used[$hash]);
+        }
+    }
+    if (count($used) >= 128) {
+        $used = array_slice($used, -64, null, true);
+    }
+
+    $used[hash("sha256", $token)] = (int) $tokenParts[0];
+    $_SESSION["admin_cancel_confirmation_used"] = $used;
+    $pending = $_SESSION["admin_cancel_fallback"] ?? null;
+    if (is_array($pending) && (int) ($pending["order_id"] ?? 0) === $orderId) {
+        unset($_SESSION["admin_cancel_fallback"]);
+    }
+}
+
+function adminOrderCancellationFields(
+    int $adminId,
+    int $orderId,
+    bool $confirmed = false,
+    bool $fallbackConfirmation = false
+): string {
+    $token = adminEscape(adminOrderCancellationConfirmationToken($adminId, $orderId));
+
+    return '<input type="hidden" name="cancel_confirmed" value="' . ($confirmed ? "1" : "0") . '">' .
+        '<input type="hidden" name="cancel_fallback_confirmation" value="' . ($fallbackConfirmation ? "1" : "0") . '">' .
+        '<input type="hidden" name="cancel_confirmation_token" value="' . $token . '">';
+}
+
+function adminSetOrderCancellationFallback(int $adminId, int $orderId): void
+{
+    $_SESSION["admin_cancel_fallback"] = [
+        "admin_id" => $adminId,
+        "order_id" => $orderId,
+        "expires_at" => time() + 300
+    ];
+}
+
+function adminOrderCancellationFallbackMatches(int $adminId, int $orderId): bool
+{
+    $pending = $_SESSION["admin_cancel_fallback"] ?? null;
+    if (
+        !is_array($pending) ||
+        (int) ($pending["admin_id"] ?? 0) !== $adminId ||
+        (int) ($pending["order_id"] ?? 0) !== $orderId ||
+        (int) ($pending["expires_at"] ?? 0) < time()
+    ) {
+        unset($_SESSION["admin_cancel_fallback"]);
+        return false;
+    }
+
+    return true;
+}
+
 function adminSetFlash(string $type, string $message): void
 {
     $_SESSION["admin_flash"] = [
@@ -59,23 +178,12 @@ function adminSetFlash(string $type, string $message): void
 
 function adminRedirect(string $section, array $params = []): void
 {
-    $allowedSections = [
-        "overview",
-        "products",
-        "categories",
-        "orders",
-        "customers",
-        "coupons",
-        "newsletter",
-        "credits",
-        "settings"
-    ];
-    if (!in_array($section, $allowedSections, true)) {
+    if (!in_array($section, APP_ADMIN_SECTIONS, true)) {
         $section = "overview";
     }
 
     $query = array_merge(["section" => $section], $params);
-    header("Location: admin.php?" . http_build_query($query));
+    header("Location: admin.php?" . http_build_query($query), true, 303);
     exit;
 }
 

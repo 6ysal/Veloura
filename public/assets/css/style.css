@@ -404,6 +404,76 @@ input {
     background: linear-gradient(135deg, #c9b69d, #78644d);
 }
 
+.category-card.skincare {
+    background-image:
+        linear-gradient(rgba(255, 249, 249, 0.15), rgba(172, 172, 172, 0.35)),
+        url('../images/serum.jpg');
+    background-size: cover;
+    background-position: center;
+}
+
+.category-card.makeup {
+    background-image:
+        linear-gradient(rgba(0, 0, 0, 0.15), rgba(172, 172, 172, 0.35)),
+        url('../images/lipstick.jpg');
+    background-size: cover;
+    background-position: center;
+}
+
+.category-card.fragrance {
+    background-image:
+        linear-gradient(rgba(0, 0, 0, 0.15), rgba(172, 172, 172, 0.35)),
+        url('../images/perfume.jpg');
+    background-size: cover;
+    background-position: center;
+}
+
+.featured-category-actions,
+.featured-products-cta {
+    text-align: center;
+}
+
+.featured-category-actions {
+    margin-top: 30px;
+}
+
+.featured-products-cta {
+    margin-top: 35px;
+}
+
+.featured-product-link,
+.featured-product-details-link {
+    display: block;
+    color: inherit;
+    text-decoration: none;
+}
+
+.featured-product-image {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.featured-product-placeholder {
+    text-align: center;
+    padding: 40px;
+    color: #8b5e62;
+}
+
+.featured-product-actions {
+    padding: 0 15px 15px;
+}
+
+.featured-product-actions .add-to-cart {
+    width: 100%;
+}
+
+.featured-product-details-link {
+    text-align: center;
+    margin-top: 10px;
+    color: #8b5e62;
+}
+
 .category-content {
     position: relative;
     z-index: 1;
@@ -997,6 +1067,168 @@ input {
     font-size: 13px;
 }
 
+.profile-security-card {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 32px;
+    align-items: center;
+    margin-top: 26px;
+    padding: 32px clamp(24px, 4vw, 44px);
+    border: 1px solid rgba(139, 94, 98, 0.12);
+    border-radius: 8px;
+    background: #fffdfa;
+    box-shadow: 0 18px 48px rgba(56, 43, 41, 0.07);
+}
+
+.profile-security-eyebrow {
+    margin-bottom: 8px;
+    color: var(--dark-rose);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.8px;
+}
+
+.profile-security-copy h2,
+.profile-security-action h3 {
+    margin: 0 0 8px;
+    font-family: Georgia, serif;
+    font-weight: normal;
+}
+
+.profile-security-copy h2 {
+    font-size: 27px;
+}
+
+.profile-security-copy > p:last-child,
+.profile-security-action > p {
+    margin: 0;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.65;
+}
+
+.profile-security-action h3 {
+    font-size: 20px;
+}
+
+.profile-security-button,
+.profile-security-cancel,
+.profile-security-confirm {
+    min-height: 44px;
+    padding: 12px 18px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.profile-security-button {
+    margin-top: 18px;
+    background: var(--dark-rose);
+    color: var(--white);
+}
+
+.profile-security-button:hover,
+.profile-security-confirm:hover {
+    background: var(--brown);
+}
+
+.profile-security-button:focus-visible,
+.profile-security-cancel:focus-visible,
+.profile-security-confirm:focus-visible {
+    outline: 3px solid rgba(183, 123, 128, 0.5);
+    outline-offset: 3px;
+}
+
+.profile-security-dialog {
+    position: fixed;
+    inset: 0;
+    width: min(480px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    margin: auto;
+    overflow: auto;
+    padding: 32px;
+    border: 1px solid rgba(139, 94, 98, 0.18);
+    border-radius: 8px;
+    background: #fffdfa;
+    color: var(--brown);
+    box-shadow: 0 24px 65px rgba(56, 43, 41, 0.22);
+}
+
+.profile-security-dialog::backdrop {
+    background: rgba(42, 34, 32, 0.52);
+}
+
+.profile-security-dialog h2 {
+    margin: 0 0 12px;
+    font-family: Georgia, serif;
+    font-size: 26px;
+    font-weight: normal;
+}
+
+.profile-security-dialog p {
+    margin: 0;
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.65;
+}
+
+.profile-security-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 26px;
+}
+
+.profile-cancel-fallback {
+    max-width: 680px;
+    margin: 24px auto;
+    padding: 24px;
+    border: 1px solid rgba(139, 94, 98, 0.18);
+    border-radius: 8px;
+    background: #fffdfa;
+    color: var(--brown);
+    box-shadow: 0 12px 32px rgba(56, 43, 41, 0.1);
+    overflow-wrap: anywhere;
+}
+
+.profile-cancel-fallback h2 {
+    margin: 0 0 10px;
+    font-family: Georgia, serif;
+    font-size: 24px;
+    font-weight: normal;
+}
+
+.profile-cancel-fallback p {
+    margin: 0;
+    color: var(--text);
+    line-height: 1.65;
+}
+
+.profile-cancel-fallback .profile-security-dialog-actions form {
+    display: flex;
+}
+
+.profile-security-cancel {
+    border-color: #e7dcd5;
+    background: transparent;
+    color: var(--brown);
+}
+
+.profile-security-cancel:hover {
+    background: #f2e8e2;
+}
+
+.profile-security-confirm {
+    background: var(--dark-rose);
+    color: var(--white);
+}
+
 .profile-feedback {
     max-width: 1050px;
     margin: 0 auto 20px;
@@ -1205,6 +1437,38 @@ input {
     border-top: 1px solid #e7dcd5;
 }
 
+.profile-cancel-order {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 18px;
+}
+
+.profile-cancel-order-button {
+    min-height: 42px;
+    padding: 10px 16px;
+    border: 1px solid var(--dark-rose);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--dark-rose);
+    cursor: pointer;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
+
+.profile-cancel-order-button:hover,
+.profile-cancel-order-button:focus-visible {
+    background: var(--dark-rose);
+    color: var(--white);
+}
+
+.profile-cancel-order-button:focus-visible {
+    outline: 3px solid rgba(183, 123, 128, 0.5);
+    outline-offset: 3px;
+}
+
 .profile-order-footer span {
     color: var(--text);
     font-size: 11px;
@@ -1357,6 +1621,30 @@ input {
 
     .profile-form-card {
         padding: 30px 24px;
+    }
+
+    .profile-security-card {
+        grid-template-columns: 1fr;
+        gap: 22px;
+        padding: 28px 24px;
+    }
+
+    .profile-security-button {
+        width: 100%;
+    }
+
+    .profile-security-dialog {
+        padding: 26px 22px;
+    }
+
+    .profile-security-dialog-actions {
+        flex-direction: column-reverse;
+    }
+
+    .profile-security-cancel,
+    .profile-security-confirm,
+    .profile-cancel-fallback .profile-security-dialog-actions form {
+        width: 100%;
     }
 
     .contact-heading {

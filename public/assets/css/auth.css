@@ -130,6 +130,12 @@ body {
     margin-bottom: 22px;
 }
 
+.auth-success {
+    border-color: #cfe0ca;
+    background: #e8f1e5;
+    color: #42613d;
+}
+
 .auth-form {
     display: flex;
     flex-direction: column;

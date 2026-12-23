@@ -13,19 +13,11 @@ require_once __DIR__ . '/../app/admin/data.php';
 
 adminHandlePost($pdo, (int) $admin["id"]);
 
-$allowedSections = [
-    "overview",
-    "products",
-    "categories",
-    "orders",
-    "customers",
-    "coupons",
-    "newsletter",
-    "credits",
-    "settings"
-];
 $requestedSection = $_GET["section"] ?? "overview";
-$section = is_string($requestedSection) && in_array($requestedSection, $allowedSections, true)
+$section = is_string($requestedSection) && appAuthorizationAllowsAdminSection(
+    $_SESSION["user_role"] ?? null,
+    $requestedSection
+)
     ? $requestedSection
     : "overview";
 $searchInput = $_GET["q"] ?? "";
@@ -52,6 +44,29 @@ $data = adminSectionData(
     $viewId,
     (int) $admin["id"]
 );
+$adminCancellationFallbackOrder = null;
+$pendingCancellation = $_SESSION["admin_cancel_fallback"] ?? null;
+$pendingOrderId = is_array($pendingCancellation)
+    ? (int) ($pendingCancellation["order_id"] ?? 0)
+    : 0;
+if (
+    ($_GET["confirm_cancel"] ?? null) === "1" &&
+    $section === "orders" &&
+    $viewId === $pendingOrderId &&
+    adminOrderCancellationFallbackMatches((int) $admin["id"], $pendingOrderId)
+) {
+    $candidateOrder = $data["order"] ?? null;
+    if (
+        is_array($candidateOrder) &&
+        in_array("cancelled", appAdminOrderTransitions($candidateOrder), true)
+    ) {
+        $adminCancellationFallbackOrder = $candidateOrder;
+    } else {
+        unset($_SESSION["admin_cancel_fallback"]);
+    }
+} elseif (is_array($pendingCancellation)) {
+    unset($_SESSION["admin_cancel_fallback"]);
+}
 $settings = adminStoreSettings($pdo);
 $pendingOrders = (int) $pdo->query("
     SELECT COUNT(*) FROM orders WHERE order_status = 'pending'
@@ -93,18 +108,19 @@ $navigation = [
     "credits" => "Credit Transactions",
     "settings" => "Settings"
 ];
-$allowedOrderTransitions = [
-    "pending" => ["processing", "cancelled"],
-    "processing" => ["shipped"],
-    "shipped" => ["delivered"],
-    "delivered" => [],
-    "cancelled" => []
-];
-
 function adminStatusBadge(string $status): string
 {
     return '<span class="status-pill status-' . adminEscape(strtolower($status)) . '">' .
         adminEscape(ucfirst(str_replace("_", " ", $status))) . '</span>';
+}
+
+function adminOrderPaymentBadge(array $order): string
+{
+    if (appOrderPaymentStatusLabel($order) === "No Payment Due") {
+        return '<span class="status-pill status-no-payment-due">No Payment Due</span>';
+    }
+
+    return adminStatusBadge((string) $order["payment_status"]);
 }
 
 function adminFormatDate(?string $date): string
@@ -160,8 +176,8 @@ function adminPagination(array $list, string $section, string $search, array $fi
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow">
     <title><?= adminEscape($title) ?> | VELOURA Admin</title>
-    <link rel="stylesheet" href="assets/css/admin.css?v=3">
-    <script src="assets/js/admin.js?v=2" defer></script>
+    <link rel="stylesheet" href="assets/css/admin.css?v=5">
+    <script src="assets/js/admin.js?v=4" defer></script>
 </head>
 <body class="admin-body">
 <div class="admin-shell">
@@ -569,6 +585,46 @@ function adminPagination(array $list, string $section, string $search, array $fi
                 </section>
 
             <?php elseif ($section === "orders"): ?>
+                <?php if ($adminCancellationFallbackOrder !== null): ?>
+                    <?php
+                    $fallbackOrderId = (int) $adminCancellationFallbackOrder["id"];
+                    $fallbackRefundAmount = $adminCancellationFallbackOrder["payment_method"] === "store_credit"
+                        && $adminCancellationFallbackOrder["payment_status"] === "paid";
+                    ?>
+                    <section class="panel admin-cancel-fallback" aria-labelledby="admin-cancel-fallback-title">
+                        <h3 id="admin-cancel-fallback-title">Confirm cancellation of order #<?= $fallbackOrderId ?>?</h3>
+                        <?php if ($fallbackRefundAmount): ?>
+                            <p><?= number_format((float) $adminCancellationFallbackOrder["final_amount"], 2) ?> EGP will be refunded to Store Credit.</p>
+                        <?php elseif (
+                            $adminCancellationFallbackOrder["payment_method"] === "cash_on_delivery"
+                            && $adminCancellationFallbackOrder["payment_status"] === "pending"
+                        ): ?>
+                            <p>This Cash on Delivery order is unpaid; no payment refund is due.</p>
+                        <?php else: ?>
+                            <p>No payment refund is due.</p>
+                        <?php endif; ?>
+                        <div class="admin-cancel-fallback-actions">
+                            <form method="POST">
+                                <?= adminCsrfField() ?>
+                                <input type="hidden" name="action" value="dismiss_order_cancellation">
+                                <input type="hidden" name="order_id" value="<?= $fallbackOrderId ?>">
+                                <input type="hidden" name="return_section" value="orders">
+                                <input type="hidden" name="return_id" value="<?= $fallbackOrderId ?>">
+                                <button class="admin-cancel-keep" type="submit">Keep Order</button>
+                            </form>
+                            <form method="POST">
+                                <?= adminCsrfField() ?>
+                                <input type="hidden" name="action" value="update_order_status">
+                                <input type="hidden" name="order_id" value="<?= $fallbackOrderId ?>">
+                                <input type="hidden" name="order_status" value="cancelled">
+                                <input type="hidden" name="return_section" value="orders">
+                                <input type="hidden" name="return_id" value="<?= $fallbackOrderId ?>">
+                                <?= adminOrderCancellationFields((int) $admin["id"], $fallbackOrderId, true, true) ?>
+                                <button class="admin-cancel-confirm" type="submit">Confirm Cancellation</button>
+                            </form>
+                        </div>
+                    </section>
+                <?php endif; ?>
                 <?php if (array_key_exists("order", $data)): ?>
                     <?php if ($data["order"]): $order = $data["order"]; ?>
                         <section class="panel order-detail-panel">
@@ -576,11 +632,11 @@ function adminPagination(array $list, string $section, string $search, array $fi
                             <div class="detail-grid">
                                 <div class="detail-card"><h4>Customer</h4><p><strong><?= adminEscape($order["customer_name"]) ?></strong></p><p><?= adminEscape($order["customer_email"]) ?></p><p><?= adminEscape($order["customer_phone"] ?? "No phone on file") ?></p><a class="text-link" href="admin.php?section=customers&view=<?= (int) $order["user_id"] ?>">View customer profile</a></div>
                                 <div class="detail-card"><h4>Shipping</h4><p><?= adminEscape($order["shipping_name"]) ?></p><p><?= adminEscape($order["shipping_phone"]) ?></p><p><?= nl2br(adminEscape($order["shipping_address"])) ?></p></div>
-                                <div class="detail-card"><h4>Payment</h4><p><?= adminEscape(ucwords(str_replace("_", " ", $order["payment_method"]))) ?></p><p><?= adminStatusBadge($order["payment_status"]) ?></p><p><?= adminFormatDate($order["created_at"]) ?></p></div>
+                                <div class="detail-card"><h4>Payment</h4><p><?= adminEscape(ucwords(str_replace("_", " ", $order["payment_method"]))) ?></p><p><?= adminOrderPaymentBadge($order) ?></p><p><?= adminFormatDate($order["created_at"]) ?></p></div>
                             </div>
                             <div class="table-wrap detail-items"><table class="data-table"><thead><tr><th>Product</th><th>Unit price</th><th>Qty</th><th>Subtotal</th></tr></thead><tbody><?php foreach ($data["order_items"] as $item): ?><tr><td><?= adminEscape($item["product_name"]) ?></td><td><?= number_format((float) $item["unit_price"], 2) ?> EGP</td><td><?= (int) $item["quantity"] ?></td><td><?= number_format((float) $item["subtotal"], 2) ?> EGP</td></tr><?php endforeach; ?></tbody><tfoot><tr><th colspan="3">Subtotal</th><td><?= number_format((float) $order["total_amount"], 2) ?> EGP</td></tr><tr><th colspan="3">Discount</th><td>−<?= number_format((float) $order["discount_amount"], 2) ?> EGP</td></tr><tr><th colspan="3">Shipping</th><td><?= number_format((float) $order["shipping_amount"], 2) ?> EGP</td></tr><tr><th colspan="3">Total</th><td><strong><?= number_format((float) $order["final_amount"], 2) ?> EGP</strong></td></tr></tfoot></table></div>
-                            <?php $transitions = $allowedOrderTransitions[$order["order_status"]] ?? []; ?>
-                            <?php if ($transitions): ?><form class="order-status-form" method="POST" data-confirm="<?= $order["order_status"] === "pending" ? "Changing to cancelled restores reserved stock. Continue?" : "Update this order's fulfilment status?" ?>"><?= adminCsrfField() ?><input type="hidden" name="action" value="update_order_status"><input type="hidden" name="order_id" value="<?= (int) $order["id"] ?>"><input type="hidden" name="return_section" value="orders"><input type="hidden" name="return_id" value="<?= (int) $order["id"] ?>"><label>Update status<select name="order_status"><?php foreach ($transitions as $transition): ?><option value="<?= adminEscape($transition) ?>"><?= adminEscape(ucfirst($transition)) ?></option><?php endforeach; ?></select></label><button class="button button-primary" type="submit">Save status</button></form><?php else: ?><p class="read-only-note">This order is in a final status and cannot be changed.</p><?php endif; ?>
+                            <?php $transitions = appAdminOrderTransitions($order); ?>
+                            <?php if ($transitions): ?><form class="order-status-form" method="POST" data-confirm-order-status data-order-number="<?= (int) $order["id"] ?>" data-refund-amount="<?= $order["payment_method"] === "store_credit" && $order["payment_status"] === "paid" ? number_format((float) $order["final_amount"], 2, ".", "") : "0.00" ?>" data-payment-method="<?= adminEscape($order["payment_method"]) ?>" data-payment-status="<?= adminEscape($order["payment_status"]) ?>"><?= adminCsrfField() ?><?= adminOrderCancellationFields((int) $admin["id"], (int) $order["id"]) ?><input type="hidden" name="action" value="update_order_status"><input type="hidden" name="order_id" value="<?= (int) $order["id"] ?>"><input type="hidden" name="return_section" value="orders"><input type="hidden" name="return_id" value="<?= (int) $order["id"] ?>"><label>Update status<select name="order_status"><?php foreach ($transitions as $transition): ?><option value="<?= adminEscape($transition) ?>"><?= adminEscape(ucfirst($transition)) ?></option><?php endforeach; ?></select></label><button class="button button-primary" type="submit">Save status</button></form><?php else: ?><p class="read-only-note">This order is in a final status and cannot be changed.</p><?php endif; ?>
                         </section>
                     <?php else: ?><div class="flash-message flash-error">Order not found.</div><?php endif; ?>
                 <?php endif; ?>
@@ -588,7 +644,7 @@ function adminPagination(array $list, string $section, string $search, array $fi
                 <form class="filter-bar" method="GET" action="admin.php"><input type="hidden" name="section" value="orders"><input type="search" name="q" value="<?= adminEscape($search) ?>" placeholder="Order ID, customer, or email"><select name="status"><option value="">All order statuses</option><?php foreach (["pending","processing","shipped","delivered","cancelled"] as $status): ?><option value="<?= $status ?>" <?= $filters["status"] === $status ? "selected" : "" ?>><?= ucfirst($status) ?></option><?php endforeach; ?></select><select name="payment"><option value="">All payments</option><?php foreach (["pending","paid","failed","refunded"] as $status): ?><option value="<?= $status ?>" <?= $filters["payment"] === $status ? "selected" : "" ?>><?= ucfirst($status) ?></option><?php endforeach; ?></select><button class="button button-outline" type="submit">Filter</button></form>
                 <section class="panel table-panel"><div class="panel-heading"><div><p class="panel-eyebrow">FULFILMENT</p><h3><?= number_format($data["list"]["total"]) ?> orders</h3></div></div>
                     <?php if ($data["list"]["rows"]): ?><div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Customer</th><th>Date</th><th>Total</th><th>Payment</th><th>Status</th><th>Update status</th></tr></thead><tbody>
-                    <?php foreach ($data["list"]["rows"] as $order): ?><tr><td><a class="table-link" href="admin.php?section=orders&view=<?= (int) $order["id"] ?>">#<?= (int) $order["id"] ?></a></td><td><?= adminEscape($order["shipping_name"]) ?><small class="table-subtext"><?= adminEscape($order["customer_email"]) ?></small></td><td><?= adminEscape(adminFormatDate($order["created_at"])) ?></td><td><?= number_format((float) $order["final_amount"], 2) ?> EGP</td><td><?= adminStatusBadge($order["payment_status"]) ?></td><td><?= adminStatusBadge($order["order_status"]) ?></td><td><?php $rowTransitions = $allowedOrderTransitions[$order["order_status"]] ?? []; ?><?php if ($rowTransitions): ?><form class="compact-status-form" method="POST" data-confirm="Update this order status?"><?= adminCsrfField() ?><input type="hidden" name="action" value="update_order_status"><input type="hidden" name="order_id" value="<?= (int) $order["id"] ?>"><input type="hidden" name="return_section" value="orders"><select name="order_status"><?php foreach ($rowTransitions as $transition): ?><option value="<?= adminEscape($transition) ?>"><?= adminEscape(ucfirst($transition)) ?></option><?php endforeach; ?></select><button type="submit" aria-label="Update order #<?= (int) $order["id"] ?>">Save</button></form><?php else: ?><span class="muted">Final</span><?php endif; ?></td></tr><?php endforeach; ?>
+                    <?php foreach ($data["list"]["rows"] as $order): ?><tr><td><a class="table-link" href="admin.php?section=orders&view=<?= (int) $order["id"] ?>">#<?= (int) $order["id"] ?></a></td><td><?= adminEscape($order["shipping_name"]) ?><small class="table-subtext"><?= adminEscape($order["customer_email"]) ?></small></td><td><?= adminEscape(adminFormatDate($order["created_at"])) ?></td><td><?= number_format((float) $order["final_amount"], 2) ?> EGP</td><td><?= adminOrderPaymentBadge($order) ?></td><td><?= adminStatusBadge($order["order_status"]) ?></td><td><?php $rowTransitions = appAdminOrderTransitions($order); ?><?php if ($rowTransitions): ?><form class="compact-status-form" method="POST" data-confirm-order-status data-order-number="<?= (int) $order["id"] ?>" data-refund-amount="<?= $order["payment_method"] === "store_credit" && $order["payment_status"] === "paid" ? number_format((float) $order["final_amount"], 2, ".", "") : "0.00" ?>" data-payment-method="<?= adminEscape($order["payment_method"]) ?>" data-payment-status="<?= adminEscape($order["payment_status"]) ?>"><?= adminCsrfField() ?><?= adminOrderCancellationFields((int) $admin["id"], (int) $order["id"]) ?><input type="hidden" name="action" value="update_order_status"><input type="hidden" name="order_id" value="<?= (int) $order["id"] ?>"><input type="hidden" name="return_section" value="orders"><select name="order_status"><?php foreach ($rowTransitions as $transition): ?><option value="<?= adminEscape($transition) ?>"><?= adminEscape(ucfirst($transition)) ?></option><?php endforeach; ?></select><button type="submit" aria-label="Update order #<?= (int) $order["id"] ?>">Save</button></form><?php else: ?><span class="muted">Final</span><?php endif; ?></td></tr><?php endforeach; ?>
                     </tbody></table></div><?php adminPagination($data["list"], $section, $search, ["status" => $filters["status"], "payment" => $filters["payment"]]); ?><?php else: ?><div class="empty-state"><strong>No orders found</strong><span>Try another search or filter.</span></div><?php endif; ?>
                 </section>
 
@@ -599,7 +655,7 @@ function adminPagination(array $list, string $section, string $search, array $fi
                             <div class="detail-grid"><div class="detail-card"><h4>Contact</h4><p><?= adminEscape($customer["email"]) ?></p><p><?= adminEscape($customer["phone"] ?? "No phone on file") ?></p><p>Email <?= $customer["email_verified_at"] ? "verified" : "not verified" ?></p><p>Joined <?= adminEscape(adminFormatDate($customer["created_at"])) ?></p></div><div class="detail-card"><h4>Account</h4><p><?= adminStatusBadge($customer["status"]) ?> <?= adminStatusBadge($customer["role"]) ?></p><p>Store credit <strong><?= number_format((float) $customer["store_credit"], 2) ?> EGP</strong></p></div></div>
                             <form class="customer-edit-form" method="POST" data-confirm="Save these changes to the customer's role, access status, or store credit?"><?= adminCsrfField() ?><input type="hidden" name="action" value="update_customer"><input type="hidden" name="customer_id" value="<?= (int) $customer["id"] ?>"><input type="hidden" name="return_section" value="customers"><input type="hidden" name="return_id" value="<?= (int) $customer["id"] ?>"><label>Role<select name="role"><option value="customer" <?= $customer["role"] === "customer" ? "selected" : "" ?>>Customer</option><option value="admin" <?= $customer["role"] === "admin" ? "selected" : "" ?>>Administrator</option></select></label><label>Account status<select name="status"><option value="active" <?= $customer["status"] === "active" ? "selected" : "" ?>>Active</option><option value="blocked" <?= $customer["status"] === "blocked" ? "selected" : "" ?>>Blocked</option></select></label><label>Store credit (EGP)<input name="store_credit" type="number" min="0" step="0.01" value="<?= adminEscape($customer["store_credit"]) ?>" required></label><button class="button button-primary" type="submit">Save account</button></form>
                             <div class="panel-heading subpanel-heading"><div><p class="panel-eyebrow">ACCOUNT HISTORY</p><h3>Recent orders</h3></div></div>
-                            <?php if ($data["customer_orders"]): ?><div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Date</th><th>Total</th><th>Payment</th><th>Status</th></tr></thead><tbody><?php foreach ($data["customer_orders"] as $order): ?><tr><td><a class="table-link" href="admin.php?section=orders&view=<?= (int) $order["id"] ?>">#<?= (int) $order["id"] ?></a></td><td><?= adminEscape(adminFormatDate($order["created_at"])) ?></td><td><?= number_format((float) $order["final_amount"], 2) ?> EGP</td><td><?= adminStatusBadge($order["payment_status"]) ?></td><td><?= adminStatusBadge($order["order_status"]) ?></td></tr><?php endforeach; ?></tbody></table></div><?php else: ?><div class="empty-state"><strong>No orders yet</strong><span>Customer orders will appear here.</span></div><?php endif; ?>
+                            <?php if ($data["customer_orders"]): ?><div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Date</th><th>Total</th><th>Payment</th><th>Status</th></tr></thead><tbody><?php foreach ($data["customer_orders"] as $order): ?><tr><td><a class="table-link" href="admin.php?section=orders&view=<?= (int) $order["id"] ?>">#<?= (int) $order["id"] ?></a></td><td><?= adminEscape(adminFormatDate($order["created_at"])) ?></td><td><?= number_format((float) $order["final_amount"], 2) ?> EGP</td><td><?= adminOrderPaymentBadge($order) ?></td><td><?= adminStatusBadge($order["order_status"]) ?></td></tr><?php endforeach; ?></tbody></table></div><?php else: ?><div class="empty-state"><strong>No orders yet</strong><span>Customer orders will appear here.</span></div><?php endif; ?>
                         </section>
                     <?php else: ?><div class="flash-message flash-error">Customer not found.</div><?php endif; ?>
                 <?php endif; ?>
@@ -658,6 +714,15 @@ function adminPagination(array $list, string $section, string $search, array $fi
         </main>
         <footer class="admin-footer"><span>VELOURA Admin Studio</span><span>Store operations · <?= adminEscape(date("Y")) ?></span></footer>
     </div>
+</div>
+<dialog class="admin-cancel-dialog" data-admin-cancel-dialog aria-labelledby="admin-cancel-title" aria-describedby="admin-cancel-description">
+    <h2 id="admin-cancel-title">Cancel this order?</h2>
+    <p id="admin-cancel-description"></p>
+    <div class="admin-cancel-dialog-actions">
+        <button class="admin-cancel-keep" type="button" data-admin-cancel-keep>Keep Order</button>
+        <button class="admin-cancel-confirm" type="button" data-admin-cancel-confirm>Confirm Cancellation</button>
+    </div>
+</dialog>
 </div>
 </body>
 </html>

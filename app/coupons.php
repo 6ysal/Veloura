@@ -100,6 +100,17 @@ function findEligibleCoupon(
     ];
 }
 
+/** Store one eligible coupon code; applying a new code replaces the old one. */
+function appApplyCouponToSession(array &$session, array $coupon): void
+{
+    $code = $coupon["code"] ?? null;
+    if (!is_string($code) || $code === "" || strlen($code) > 50) {
+        throw new DomainException("This coupon code is invalid.");
+    }
+
+    $session["applied_coupon"] = $code;
+}
+
 function getAvailableCoupons(PDO $pdo, ?int $userId = null): array
 {
     $userEmail = null;

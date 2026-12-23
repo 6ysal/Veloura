@@ -5,6 +5,9 @@ startAppSession();
 
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/verification.php';
+require_once __DIR__ . '/../security/rate_limit.php';
+require_once __DIR__ . '/../security/events.php';
+require_once __DIR__ . '/../validation.php';
 
 $message = "";
 $error = "";
@@ -12,13 +15,24 @@ $error = "";
 if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST") {
     $emailInput = $_POST["email"] ?? "";
     $csrfToken = $_POST["csrf_token"] ?? "";
-    $email = is_string($emailInput) ? trim($emailInput) : "";
+    $email = is_string($emailInput) ? appNormalizeEmail($emailInput) : "";
 
     if (!is_string($csrfToken) || !hash_equals($_SESSION["csrf_token"], $csrfToken)) {
         $error = "Your session expired. Please refresh the page and try again.";
     } elseif (strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = "Enter a valid email address.";
     } else {
+        try {
+            $rateLimited = appRateLimitHitByPolicy($pdo, "resend_ip", appRateLimitClientAddress())
+                || appRateLimitHitByPolicy($pdo, "resend_email", strtolower($email));
+        } catch (Throwable) {
+            $rateLimited = true;
+        }
+
+        if ($rateLimited) {
+            recordAppSecurityEventSafely($pdo, "verification_rate_limited", null, "warning");
+            $message = "If an unverified account exists and is eligible for a new link, an email will be sent. If it does not arrive, wait at least 60 seconds before trying again.";
+        } else {
         $verificationToken = null;
 
         try {
@@ -60,6 +74,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST") {
             if ($user && $verificationToken !== null) {
                 try {
                     sendEmailVerificationLink($email, $verificationToken);
+                    recordAppSecurityEventSafely($pdo, "verification_sent", (int) $user["id"]);
                 } catch (Throwable $e) {
                     $error = "We couldn't send the email right now. If it does not arrive, wait at least 60 seconds before trying again.";
                 }
@@ -73,6 +88,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "GET") === "POST") {
                 $pdo->rollBack();
             }
             $error = "We couldn't process the request right now. Please try again later.";
+        }
         }
     }
 } elseif (($_SERVER["REQUEST_METHOD"] ?? "GET") !== "GET") {

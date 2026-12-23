@@ -80,6 +80,10 @@ function sendAppEmail(
     string $htmlBody,
     string $textBody
 ): void {
+    if (getenv("VELOURA_DISABLE_EMAIL_DELIVERY") === "1") {
+        throw new RuntimeException("Email delivery is disabled in this environment.");
+    }
+
     $autoloadPath = __DIR__ . '/../vendor/autoload.php';
 
     if (!is_file($autoloadPath)) {

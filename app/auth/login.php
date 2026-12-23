@@ -5,6 +5,9 @@ require_once __DIR__ . '/../../config/session.php';
 startAppSession();
 
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/../security/rate_limit.php';
+require_once __DIR__ . '/../security/events.php';
+require_once __DIR__ . '/../validation.php';
 
 if (isset($_SESSION["user_id"])) {
     header("Location: ../../public/index.php");
@@ -12,23 +15,31 @@ if (isset($_SESSION["user_id"])) {
 }
 
 $message = "";
-if (($_GET["permissions_changed"] ?? "") === "1") {
-    $message = APP_SESSION_PERMISSIONS_CHANGED_MESSAGE;
-} elseif (($_GET["expired"] ?? "") === "1") {
+$successMessage = "";
+$loginNotice = $_SESSION["login_notice"] ?? null;
+unset($_SESSION["login_notice"]);
+
+if ($loginNotice === APP_SESSION_ALL_DEVICES_SUCCESS_MESSAGE) {
+    $successMessage = APP_SESSION_ALL_DEVICES_SUCCESS_MESSAGE;
+} elseif (
+    $loginNotice === APP_SESSION_PERMISSIONS_CHANGED_MESSAGE
+    || $loginNotice === APP_SESSION_REVOKED_MESSAGE
+    || $loginNotice === APP_SESSION_INVALID_MESSAGE
+) {
+    $message = $loginNotice;
+}
+
+if ($message === "" && (($_GET["expired"] ?? "") === "1")) {
     $message = APP_SESSION_EXPIRED_MESSAGE;
 }
 $needsVerification = false;
-if (empty($_SESSION["csrf_token"])) {
-    $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
-}
-
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $emailInput = $_POST["email"] ?? "";
     $password = $_POST["password"] ?? "";
     $csrfToken = $_POST["csrf_token"] ?? "";
-    $email = is_string($emailInput) ? trim($emailInput) : "";
+    $email = is_string($emailInput) ? appNormalizeEmail($emailInput) : "";
 
-    if (!is_string($csrfToken) || !hash_equals($_SESSION["csrf_token"], $csrfToken)) {
+    if (!appCsrfTokenMatches($csrfToken)) {
         $message = "Your session expired. Please refresh the page and try again.";
     } elseif ($email === "" || !is_string($password) || $password === "") {
 
@@ -40,18 +51,41 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
     } else {
 
-        $stmt = $pdo->prepare(
-            "SELECT id, full_name, email, password_hash, role, status, email_verified_at
-             FROM users
-             WHERE email = :email
-             LIMIT 1"
-        );
+        $clientAddress = appRateLimitClientAddress();
+        $accountKey = strtolower($email);
+        try {
+            $ipBlocked = appRateLimitExceededByPolicy($pdo, "login_ip", $clientAddress);
+            $accountBlocked = appRateLimitExceededByPolicy($pdo, "login_account", $accountKey);
+        } catch (Throwable) {
+            $ipBlocked = true;
+            $accountBlocked = true;
+        }
 
-        $stmt->execute(["email" => $email]);
+        if ($ipBlocked || $accountBlocked) {
+            recordAppSecurityEventSafely($pdo, "login_rate_limited", null, "warning");
+            $message = "Invalid email or password. Please try again later.";
+        } else {
 
-        $user = $stmt->fetch();
+        $accountLookupFailed = false;
+        try {
+            $stmt = $pdo->prepare(
+                "SELECT id, full_name, email, password_hash, role, status, email_verified_at, session_version
+                 FROM users
+                 WHERE email = :email
+                 LIMIT 1"
+            );
+            $stmt->execute(["email" => $email]);
+            $user = $stmt->fetch(PDO::FETCH_ASSOC);
+        } catch (PDOException) {
+            $accountLookupFailed = true;
+            $user = false;
+        }
 
-        if ($user && password_verify($password, $user["password_hash"])) {
+        if ($accountLookupFailed) {
+
+            $message = "Sign in is temporarily unavailable. Please try again.";
+
+        } elseif ($user && password_verify($password, $user["password_hash"])) {
 
             if ($user["status"] !== "active") {
 
@@ -64,26 +98,33 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
             } else {
 
-                session_regenerate_id(true);
-                $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
-
-                $_SESSION["user_id"] = $user["id"];
-                $_SESSION["user_name"] = $user["full_name"];
-                $_SESSION["user_email"] = $user["email"];
-                $_SESSION["user_role"] = $user["role"];
-                $_SESSION["authenticated_at"] = time();
-                $_SESSION["last_activity"] = $_SESSION["authenticated_at"];
-
-                $destination = $user["role"] === "admin"
-                    ? "../../public/admin.php"
-                    : "../../public/index.php";
-                header("Location: " . $destination);
-                exit;
+                if (!establishAppAuthenticatedSession($user)) {
+                    $message = "Sign in is temporarily unavailable. Please try again.";
+                } else {
+                    try {
+                        appRateLimitReset($pdo, "login_account", $accountKey);
+                    } catch (Throwable) {
+                        error_log("VELOURA login rate-limit reset failed.");
+                    }
+                    recordAppSecurityEventSafely($pdo, "login_success", (int) $user["id"]);
+                    $destination = $user["role"] === "admin"
+                        ? "../../public/admin.php"
+                        : "../../public/index.php";
+                    header("Location: " . $destination);
+                    exit;
+                }
             }
 
         } else {
-
+            try {
+                appRateLimitHitByPolicy($pdo, "login_account", $accountKey);
+                appRateLimitHitByPolicy($pdo, "login_ip", $clientAddress);
+            } catch (Throwable) {
+                // A storage failure does not reveal internal details to the visitor.
+            }
+            recordAppSecurityEventSafely($pdo, "login_failure", isset($user["id"]) ? (int) $user["id"] : null, "warning");
             $message = "Invalid email or password.";
+        }
         }
     }
 }
@@ -141,6 +182,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 <?php if ($message !== ""): ?>
                     <div class="auth-alert">
                         <?php echo htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?>
+                    </div>
+                <?php endif; ?>
+
+                <?php if ($successMessage !== ""): ?>
+                    <div class="auth-alert auth-success" role="status">
+                        <?= htmlspecialchars($successMessage, ENT_QUOTES, 'UTF-8') ?>
                     </div>
                 <?php endif; ?>
 

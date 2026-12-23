@@ -4,6 +4,8 @@ require_once __DIR__ . '/../../config/session.php';
 startAppSession();
 
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/../security/rate_limit.php';
+require_once __DIR__ . '/../security/events.php';
 header("Referrer-Policy: no-referrer");
 
 $verified = false;
@@ -27,6 +29,22 @@ if (preg_match('/\A[a-f0-9]{64}\z/i', $token) === 1) {
         ) {
             $message = "Your session expired. Refresh this page and try again.";
         } else {
+            $canVerify = false;
+            try {
+                $verifyAddress = appRateLimitClientAddress();
+                if (appRateLimitExceededByPolicy($pdo, "verify_ip", $verifyAddress)) {
+                    recordAppSecurityEventSafely($pdo, "verification_rate_limited", null, "warning");
+                    $message = "This verification link is invalid or has expired.";
+                } else {
+                    appRateLimitHitByPolicy($pdo, "verify_ip", $verifyAddress);
+                    $canVerify = true;
+                }
+            } catch (Throwable) {
+                $message = "We couldn't verify your email right now. Please try again later.";
+                http_response_code(500);
+            }
+
+            if ($canVerify) {
             try {
                 $pdo->beginTransaction();
 
@@ -61,6 +79,7 @@ if (preg_match('/\A[a-f0-9]{64}\z/i', $token) === 1) {
                     $pdo->commit();
                     $verified = true;
                     $message = "Your email is verified. You can now sign in.";
+                    recordAppSecurityEventSafely($pdo, "verification_confirmed", (int) $verification["user_id"]);
                 } else {
                     $pdo->rollBack();
                 }
@@ -70,6 +89,7 @@ if (preg_match('/\A[a-f0-9]{64}\z/i', $token) === 1) {
                 }
                 $message = "We couldn't verify your email right now. Please try again later.";
                 http_response_code(500);
+            }
             }
         }
     } elseif ($requestMethod === "GET") {

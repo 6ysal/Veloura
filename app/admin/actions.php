@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . "/../orders.php";
 
 function adminPostString(string $key, string $default = ""): string
 {
@@ -267,25 +268,46 @@ function adminDeleteCategory(PDO $pdo, int $adminId): string
     return "Category deleted.";
 }
 
+/** Keep administrator cancellation effects and audit logging in one transaction. */
+function adminCancelOrderWithinTransaction(PDO $pdo, int $adminId, int $orderId): array
+{
+    if (!$pdo->inTransaction()) {
+        throw new LogicException("Administrator cancellation requires an active transaction.");
+    }
+
+    $cancelled = cancelAppOrderWithinTransaction($pdo, $orderId, $adminId, "admin");
+    adminAudit($pdo, $adminId, "update_order_status", "order", $orderId, [
+        "from" => $cancelled["previous_status"],
+        "to" => "cancelled",
+        "payment_status" => $cancelled["payment_status"],
+        "store_credit_refunded" => $cancelled["refunded_store_credit"]
+    ]);
+
+    return $cancelled;
+}
+
 function adminUpdateOrderStatus(PDO $pdo, int $adminId): string
 {
     $orderId = adminPositiveId("order_id");
     $newStatus = adminPostString("order_status");
-    $allowedTransitions = [
-        "pending" => ["processing", "cancelled"],
-        "processing" => ["shipped"],
-        "shipped" => ["delivered"],
-        "delivered" => [],
-        "cancelled" => []
-    ];
-    if (!in_array($newStatus, ["pending", "processing", "shipped", "delivered", "cancelled"], true)) {
+    if (!in_array($newStatus, ["processing", "shipped", "delivered", "cancelled"], true)) {
         throw new DomainException("Choose a valid order status.");
     }
 
     $pdo->beginTransaction();
     try {
+        if ($newStatus === "cancelled") {
+            $cancelled = adminCancelOrderWithinTransaction($pdo, $adminId, $orderId);
+            $pdo->commit();
+            if ($cancelled["refunded_store_credit"]) {
+                return "Order #" . $orderId . " was cancelled. "
+                    . number_format((float) $cancelled["final_amount"], 2) . " EGP was refunded to Store Credit and reserved stock was restored.";
+            }
+            return "Order #" . $orderId . " was cancelled. Reserved stock was restored; no payment refund was issued.";
+        }
+
         $stmt = $pdo->prepare("
-            SELECT order_status, payment_status
+            SELECT order_status, payment_status, payment_method
             FROM orders
             WHERE id = :id
             FOR UPDATE
@@ -296,33 +318,8 @@ function adminUpdateOrderStatus(PDO $pdo, int $adminId): string
             throw new DomainException("The selected order was not found.");
         }
         $currentStatus = (string) $order["order_status"];
-        if (!in_array($newStatus, $allowedTransitions[$currentStatus] ?? [], true)) {
+        if (!in_array($newStatus, appAdminOrderTransitions($order), true)) {
             throw new DomainException("That order status transition is not allowed.");
-        }
-        if (
-            $newStatus === "processing" &&
-            in_array($order["payment_status"], ["failed", "refunded"], true)
-        ) {
-            throw new DomainException("An unpaid or refunded order cannot enter processing.");
-        }
-
-        if ($newStatus === "cancelled") {
-            $itemsStmt = $pdo->prepare("
-                SELECT product_id, quantity
-                FROM order_items
-                WHERE order_id = :order_id AND product_id IS NOT NULL
-                FOR UPDATE
-            ");
-            $itemsStmt->execute(["order_id" => $orderId]);
-            $stockUpdate = $pdo->prepare("
-                UPDATE products SET stock = stock + :quantity WHERE id = :product_id
-            ");
-            foreach ($itemsStmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
-                $stockUpdate->execute([
-                    "quantity" => (int) $item["quantity"],
-                    "product_id" => (int) $item["product_id"]
-                ]);
-            }
         }
 
         $updateStmt = $pdo->prepare("
@@ -389,6 +386,8 @@ function adminUpdateCustomer(PDO $pdo, int $adminId): string
             throw new DomainException("The selected account was not found.");
         }
 
+        $permissionsChanged = $customer["role"] !== $role || $customer["status"] !== $status;
+
         if (
             $customerId === $adminId &&
             ($role !== "admin" || $status !== "active")
@@ -416,6 +415,10 @@ function adminUpdateCustomer(PDO $pdo, int $adminId): string
             "store_credit" => $creditInput,
             "id" => $customerId
         ]);
+
+        if ($permissionsChanged) {
+            revokeAppUserSessions($pdo, $customerId);
+        }
 
         if ($creditDifference !== 0.0) {
             $creditStmt = $pdo->prepare("
@@ -703,6 +706,72 @@ function adminHandlePost(PDO $pdo, int $adminId): void
     }
 
     $action = adminPostString("action");
+    if (!appAuthorizationAllowsAdminAction($_SESSION["user_role"] ?? null, $action)) {
+        recordAppSecurityEventSafely($pdo, "authorization_denied", $adminId, "warning");
+        adminSetFlash("error", "That administrator action is not available.");
+        adminRedirect($section, $redirectParams);
+    }
+
+    if ($action === "dismiss_order_cancellation") {
+        unset($_SESSION["admin_cancel_fallback"]);
+        $orderId = filter_var($_POST["order_id"] ?? null, FILTER_VALIDATE_INT);
+        adminRedirect("orders", $orderId && $orderId > 0 ? ["view" => (int) $orderId] : []);
+    }
+
+    $isCancellationRequest = $action === "update_order_status"
+        && adminPostString("order_status") === "cancelled";
+    $cancellationCompleted = false;
+
+    if (!$isCancellationRequest) {
+        unset($_SESSION["admin_cancel_fallback"]);
+    } else {
+        try {
+            $orderId = filter_var($_POST["order_id"] ?? null, FILTER_VALIDATE_INT);
+            $confirmationToken = adminPostString("cancel_confirmation_token");
+            if (
+                !$orderId || $orderId < 1 ||
+                !adminOrderCancellationConfirmationIsValid($adminId, (int) $orderId, $confirmationToken)
+            ) {
+                throw new DomainException("Please reload the order and confirm the cancellation again.");
+            }
+
+            $isConfirmed = adminPostString("cancel_confirmed") === "1";
+            $isFallbackConfirmation = adminPostString("cancel_fallback_confirmation") === "1";
+            if (!$isConfirmed) {
+                $orderStmt = $pdo->prepare("
+                    SELECT id, order_status, payment_method, payment_status
+                    FROM orders
+                    WHERE id = :id
+                    LIMIT 1
+                ");
+                $orderStmt->execute(["id" => (int) $orderId]);
+                $order = $orderStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$order || !in_array("cancelled", appAdminOrderTransitions($order), true)) {
+                    throw new DomainException("That order cannot be cancelled in its current state.");
+                }
+
+                adminSetOrderCancellationFallback($adminId, (int) $orderId);
+                adminRedirect("orders", ["view" => (int) $orderId, "confirm_cancel" => "1"]);
+            }
+
+            if (
+                $isFallbackConfirmation &&
+                !adminOrderCancellationFallbackMatches($adminId, (int) $orderId)
+            ) {
+                throw new DomainException("Please start the cancellation again from the order page.");
+            }
+        } catch (DomainException $e) {
+            unset($_SESSION["admin_cancel_fallback"]);
+            adminSetFlash("error", $e->getMessage());
+            adminRedirect("orders", $redirectParams);
+        } catch (Throwable $e) {
+            unset($_SESSION["admin_cancel_fallback"]);
+            error_log("Admin cancellation confirmation failed: " . get_class($e));
+            adminSetFlash("error", "We couldn't confirm this cancellation. Please reload the order and try again.");
+            adminRedirect("orders", $redirectParams);
+        }
+    }
+
     try {
         if ($action === "create_product" || $action === "update_product") {
             $message = adminSaveProduct($pdo, $adminId, $action);
@@ -718,6 +787,13 @@ function adminHandlePost(PDO $pdo, int $adminId): void
             $section = "categories";
         } elseif ($action === "update_order_status") {
             $message = adminUpdateOrderStatus($pdo, $adminId);
+            if ($isCancellationRequest) {
+                adminConsumeOrderCancellationConfirmation(
+                    (int) $_POST["order_id"],
+                    adminPostString("cancel_confirmation_token")
+                );
+                $cancellationCompleted = true;
+            }
             $section = "orders";
         } elseif ($action === "update_customer") {
             $message = adminUpdateCustomer($pdo, $adminId);
@@ -747,6 +823,10 @@ function adminHandlePost(PDO $pdo, int $adminId): void
     } catch (Throwable $e) {
         error_log("Admin action failed: " . $e->getMessage());
         adminSetFlash("error", "The action could not be completed. Check the server log and try again.");
+    }
+
+    if ($isCancellationRequest && !$cancellationCompleted) {
+        unset($_SESSION["admin_cancel_fallback"]);
     }
 
     adminRedirect($section, $redirectParams);

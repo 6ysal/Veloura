@@ -6,6 +6,9 @@ startAppSession();
 
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/verification.php';
+require_once __DIR__ . '/../security/rate_limit.php';
+require_once __DIR__ . '/../security/events.php';
+require_once __DIR__ . '/../validation.php';
 
 if (isset($_SESSION["user_id"])) {
     header("Location: ../../public/index.php");
@@ -27,7 +30,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $csrfToken = $_POST["csrf_token"] ?? "";
 
     $name = is_string($nameInput) ? trim($nameInput) : "";
-    $email = is_string($emailInput) ? trim($emailInput) : "";
+    $email = is_string($emailInput) ? appNormalizeEmail($emailInput) : "";
 
     if (!is_string($csrfToken) || !hash_equals($_SESSION["csrf_token"], $csrfToken)) {
         $message = "Your session expired. Please refresh the page and try again.";
@@ -51,6 +54,18 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     } elseif ($password !== $confirmPassword) {
         $message = "Passwords do not match.";
     } else {
+        $requestAllowed = true;
+        try {
+            $requestAllowed = !appRateLimitHitByPolicy($pdo, "register_ip", appRateLimitClientAddress())
+                && !appRateLimitHitByPolicy($pdo, "register_email", strtolower($email));
+        } catch (Throwable) {
+            $requestAllowed = false;
+        }
+
+        if (!$requestAllowed) {
+            recordAppSecurityEventSafely($pdo, "registration_rate_limited", null, "warning");
+            $message = "We couldn't process this request right now. Please try again later.";
+        } else {
         $checkEmail = $pdo->prepare(
             "SELECT id FROM users WHERE email = :email LIMIT 1"
         );
@@ -81,6 +96,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 try {
                     sendEmailVerificationLink($email, $verificationToken);
                     $message = "Your account was created. Check your email for a verification link that expires in 15 minutes.";
+                    recordAppSecurityEventSafely($pdo, "verification_sent", $userId);
                 } catch (Throwable $e) {
                     $message = "Your account was created, but we couldn't send the verification email right now. Use the resend link below to try again.";
                 }
@@ -102,6 +118,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 }
                 $message = "We couldn't create your account right now. Please try again later.";
             }
+        }
         }
     }
 }

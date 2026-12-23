@@ -6,6 +6,7 @@ startAppSession();
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../app/coupons.php';
 require_once __DIR__ . '/../app/validation.php';
+require_once __DIR__ . '/../app/orders.php';
 
 $userId = requireActiveAccount($pdo, "../app/auth/login.php");
 
@@ -27,7 +28,8 @@ if (empty($_SESSION["csrf_token"])) {
 }
 
 $error = "";
-$couponCode = $_SESSION["applied_coupon"] ?? "";
+$storedCouponCode = $_SESSION["applied_coupon"] ?? "";
+$couponCode = is_string($storedCouponCode) ? $storedCouponCode : "";
 $couponDiscount = 0.0;
 $couponNotice = "";
 $success = false;
@@ -70,7 +72,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["apply_coupon"])) {
                 $userEmail,
                 $couponSubtotal
             );
-            $_SESSION["applied_coupon"] = $coupon["code"];
+            appApplyCouponToSession($_SESSION, $coupon);
+            $couponCode = $coupon["code"];
             $couponDiscount = $coupon["discount"];
             $couponNotice = "Coupon applied successfully.";
         } catch (DomainException $e) {
@@ -154,7 +157,7 @@ if (
                 $cart = $stmt->fetch();
 
                 if (!$cart) {
-                    throw new Exception("Your shopping cart is empty.");
+                    throw new DomainException("Your shopping cart is empty.");
                 }
 
                 $cartId = (int) $cart["id"];
@@ -178,7 +181,7 @@ if (
                 $items = $stmt->fetchAll();
 
                 if (empty($items)) {
-                    throw new Exception("Your shopping cart is empty.");
+                    throw new DomainException("Your shopping cart is empty.");
                 }
 
                 $subtotal = 0;
@@ -186,13 +189,13 @@ if (
                 foreach ($items as $item) {
 
                     if ($item["status"] !== "active") {
-                        throw new Exception(
+                        throw new DomainException(
                             "A product in your cart is no longer available."
                         );
                     }
 
                     if ((int) $item["quantity"] > (int) $item["stock"]) {
-                        throw new Exception(
+                        throw new DomainException(
                             "Insufficient stock for " . $item["name"]
                         );
                     }
@@ -200,9 +203,10 @@ if (
                     $subtotal +=
                         (float) $item["price"] * (int) $item["quantity"];
                 }
+                $subtotal = round($subtotal, 2);
 
                 // Calculate shipping
-                $shippingAmount = $subtotal >= $freeShippingThreshold ? 0 : $shippingFee;
+                $shippingAmount = $subtotal >= $freeShippingThreshold ? 0.0 : round($shippingFee, 2);
 
                 // Lock user balance
                 $stmt = $pdo->prepare("
@@ -216,7 +220,7 @@ if (
                 $user = $stmt->fetch();
 
                 if (!$user) {
-                    throw new Exception("User account not found.");
+                    throw new DomainException("User account not found.");
                 }
 
                 $coupon = null;
@@ -239,7 +243,7 @@ if (
                     $discountAmount = $coupon["discount"];
                 }
 
-                $finalAmount = max(0, $subtotal - $discountAmount) + $shippingAmount;
+                $finalAmount = appCalculateCheckoutFinalAmount($subtotal, $discountAmount, $shippingAmount);
                 $storeCredit = (float) $user["store_credit"];
 
                 // Check store credit
@@ -247,7 +251,7 @@ if (
                     $paymentMethod === "store_credit" &&
                     $storeCredit < $finalAmount
                 ) {
-                    throw new Exception(
+                    throw new DomainException(
                         "Insufficient store credit. Your available balance is " .
                         number_format($storeCredit, 2) . " EGP."
                     );
@@ -383,7 +387,7 @@ if (
                     ]);
 
                     if ($stmt->rowCount() !== 1) {
-                        throw new Exception(
+                        throw new DomainException(
                             "Stock could not be updated. Please try again."
                         );
                     }
@@ -391,49 +395,12 @@ if (
 
                 // Deduct store credit if selected
                 if ($paymentMethod === "store_credit") {
-
-                    $stmt = $pdo->prepare("
-                        UPDATE users
-                        SET store_credit = store_credit - :amount
-                        WHERE id = :user_id
-                        AND store_credit >= :check_amount
-                    ");
-
-                    $stmt->execute([
-                        "amount" => $finalAmount,
-                        "user_id" => $userId,
-                        "check_amount" => $finalAmount
-                    ]);
-
-                    if ($stmt->rowCount() !== 1) {
-                        throw new Exception(
-                            "Unable to deduct store credit."
-                        );
-                    }
-
-                    // Record credit transaction
-                    $stmt = $pdo->prepare("
-                        INSERT INTO credit_transactions (
-                            user_id,
-                            order_id,
-                            transaction_type,
-                            amount,
-                            description
-                        ) VALUES (
-                            :user_id,
-                            :order_id,
-                            'deduct',
-                            :amount,
-                            :description
-                        )
-                    ");
-
-                    $stmt->execute([
-                        "user_id" => $userId,
-                        "order_id" => $orderId,
-                        "amount" => $finalAmount,
-                        "description" => "Payment for order #" . $orderId
-                    ]);
+                    deductAppStoreCreditWithinTransaction(
+                        $pdo,
+                        $userId,
+                        $orderId,
+                        $finalAmount
+                    );
                 }
 
                 // Empty cart after successful order
@@ -458,9 +425,12 @@ if (
                     $pdo->rollBack();
                 }
 
-                error_log("Checkout error: " . $e->getMessage());
-
-                $error = $e->getMessage();
+                if ($e instanceof DomainException) {
+                    $error = $e->getMessage();
+                } else {
+                    error_log("Checkout failed: " . get_class($e));
+                    $error = "We couldn't place your order right now. Please try again.";
+                }
             }
         }
     }
@@ -592,173 +562,7 @@ $credit = (float) $stmt->fetchColumn();
     <link rel="stylesheet" href="assets/css/style.css?v=2">
     <script src="assets/js/egyptian-mobile-validation.js" defer></script>
 
-    <style>
-        .checkout-page {
-            max-width: 1100px;
-            margin: 60px auto;
-            padding: 0 20px;
-        }
-
-        .checkout-page h1 {
-            margin-bottom: 30px;
-        }
-
-        .checkout-grid {
-            display: grid;
-            grid-template-columns: 1.2fr 0.8fr;
-            gap: 35px;
-        }
-
-        .checkout-box {
-            background: #fff;
-            border: 1px solid #eee;
-            padding: 28px;
-            margin-bottom: 20px;
-        }
-
-        .checkout-box h2 {
-            margin-bottom: 22px;
-            font-size: 22px;
-        }
-
-        .checkout-form-group {
-            margin-bottom: 18px;
-        }
-
-        .checkout-form-group label {
-            display: block;
-            margin-bottom: 8px;
-            font-weight: 600;
-        }
-
-        .checkout-form-group input,
-        .checkout-form-group textarea,
-        .checkout-form-group select {
-            width: 100%;
-            padding: 13px;
-            border: 1px solid #ddd;
-            font-family: inherit;
-            font-size: 15px;
-        }
-
-        .checkout-form-group textarea {
-            min-height: 110px;
-            resize: vertical;
-        }
-
-        .payment-option {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 15px;
-            border: 1px solid #ddd;
-            margin-bottom: 12px;
-            cursor: pointer;
-        }
-
-        .payment-option input {
-            accent-color: #8b5e62;
-        }
-
-        .checkout-summary-item {
-            display: flex;
-            justify-content: space-between;
-            gap: 15px;
-            padding: 12px 0;
-            border-bottom: 1px solid #eee;
-        }
-
-        .checkout-summary-total {
-            display: flex;
-            justify-content: space-between;
-            font-size: 20px;
-            font-weight: bold;
-            margin-top: 20px;
-        }
-
-        .checkout-alert {
-            padding: 15px;
-            margin-bottom: 20px;
-            background: #f2ebe5;
-            color: #382b29;
-        }
-
-        .checkout-submit {
-            width: 100%;
-            padding: 15px;
-            border: none;
-            background: #8b5e62;
-            color: white;
-            font-size: 16px;
-            cursor: pointer;
-            margin-top: 20px;
-        }
-
-        .checkout-submit:hover {
-            background: #70484c;
-        }
-
-        .checkout-apply {
-            margin-top: 0;
-            padding: 12px;
-            font-size: 14px;
-        }
-
-        .checkout-remove {
-            margin-top: 10px;
-            background: #f2ebe5;
-            color: #382b29;
-        }
-
-        .checkout-remove:hover {
-            background: #e9ddd4;
-        }
-
-        .coupon-message {
-            margin: -4px 0 16px;
-            color: #42613d;
-            font-size: 14px;
-        }
-
-        .coupon-message.error {
-            color: #914c50;
-        }
-
-        .checkout-success {
-            max-width: 650px;
-            margin: 70px auto;
-            padding: 40px 25px;
-            text-align: center;
-            background: #fff;
-            border: 1px solid #eee;
-        }
-
-        .checkout-success h1 {
-            color: #6b8b65;
-            margin-bottom: 15px;
-        }
-
-        .checkout-success p {
-            margin: 12px 0;
-        }
-
-        .checkout-success a {
-            display: inline-block;
-            margin-top: 25px;
-        }
-
-        .checkout-note {
-            font-size: 13px;
-            color: #6f625e;
-            margin-top: 10px;
-        }
-
-        @media (max-width: 750px) {
-            .checkout-grid {
-                grid-template-columns: 1fr;
-            }
-        }
-    </style>
+    <link rel="stylesheet" href="assets/css/pages.css">
 </head>
 
 <body>

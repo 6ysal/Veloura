@@ -5,6 +5,7 @@ startAppSession();
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../app/coupons.php';
+require_once __DIR__ . '/../app/newsletter.php';
 
 if (empty($_SESSION["csrf_token"])) {
     $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
@@ -37,89 +38,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["newsletter_submit"]))
         $newsletterError = "Enter a valid email address.";
     } else {
         try {
-            $pdo->beginTransaction();
-
-            $subscriberStmt = $pdo->prepare("
-                SELECT
-                    ns.coupon_id,
-                    c.code,
-                    c.status AS coupon_status,
-                    c.max_uses,
-                    c.used_count,
-                    (c.expires_at IS NULL OR c.expires_at > UTC_TIMESTAMP()) AS coupon_is_current
-                FROM newsletter_subscribers ns
-                LEFT JOIN coupons c ON c.id = ns.coupon_id
-                WHERE ns.email = :email
-                LIMIT 1
-                FOR UPDATE
-            ");
-            $subscriberStmt->execute(["email" => $newsletterEmail]);
-            $subscriber = $subscriberStmt->fetch();
-            $couponCode = null;
-            $newSubscriber = false;
-
-            if ($subscriber) {
-                if (
-                    $subscriber["coupon_id"] !== null &&
-                    $subscriber["coupon_status"] === "active" &&
-                    (bool) $subscriber["coupon_is_current"] &&
-                    (
-                        $subscriber["max_uses"] === null ||
-                        (int) $subscriber["used_count"] < (int) $subscriber["max_uses"]
-                    )
-                ) {
-                    $couponCode = (string) $subscriber["code"];
-                }
-
-                $updateSubscriber = $pdo->prepare("
-                    UPDATE newsletter_subscribers
-                    SET status = 'subscribed'
-                    WHERE email = :email
-                ");
-                $updateSubscriber->execute(["email" => $newsletterEmail]);
-            } else {
-                $couponCode = "VELO10-" . strtoupper(bin2hex(random_bytes(12)));
-                $couponStmt = $pdo->prepare("
-                    INSERT INTO coupons (
-                        code,
-                        discount_type,
-                        discount_value,
-                        min_order_amount,
-                        max_uses,
-                        used_count,
-                        assigned_email,
-                        expires_at,
-                        status
-                    ) VALUES (
-                        :code,
-                        'percentage',
-                        10,
-                        0,
-                        1,
-                        0,
-                        :email,
-                        DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY),
-                        'active'
-                    )
-                ");
-                $couponStmt->execute([
-                    "code" => $couponCode,
-                    "email" => $newsletterEmail
-                ]);
-                $couponId = (int) $pdo->lastInsertId();
-
-                $insertSubscriber = $pdo->prepare("
-                    INSERT INTO newsletter_subscribers (email, coupon_id, status)
-                    VALUES (:email, :coupon_id, 'subscribed')
-                ");
-                $insertSubscriber->execute([
-                    "email" => $newsletterEmail,
-                    "coupon_id" => $couponId
-                ]);
-                $newSubscriber = true;
-            }
-
-            $pdo->commit();
+            $subscription = newsletterEnsureSubscription($pdo, $newsletterEmail);
+            $couponCode = $subscription["coupon_code"];
+            $newSubscriber = $subscription["is_new"];
 
             if ($couponCode !== null) {
                 require_once __DIR__ . '/../config/mailer.php';
@@ -169,17 +90,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["newsletter_submit"]))
             }
             $newsletterError = $e->getMessage();
         } catch (PDOException $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
             error_log("Newsletter subscription failed: " . $e->getMessage());
             $newsletterError = "We couldn't complete your subscription right now. Please try again later.";
         } catch (RuntimeException $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-            error_log("Newsletter coupon email failed: " . $e->getMessage());
-            $newsletterError = "Your subscription is saved, but we couldn't send the coupon email. Submit again to retry, or check the SMTP configuration.";
+            error_log("Newsletter processing failed: " . get_class($e));
+            $newsletterError = "We couldn't complete your subscription right now. Please try again later.";
         }
     }
 }
@@ -405,15 +320,6 @@ function getProductImageUrl($image) {
                 <a
                     href="products.php?category=<?= $categoryLinks['skincare'] ?? '' ?>"
                     class="category-card skincare"
-                    style="
-                        text-decoration: none;
-                        color: inherit;
-                        background-image:
-                            linear-gradient(rgba(255, 249, 249, 0.15), rgba(172, 172, 172, 0.35)),
-                            url('assets/images/serum.jpg');
-                        background-size: cover;
-                        background-position: center;
-                    "
                 >
 
                     <div class="category-content">
@@ -428,15 +334,6 @@ function getProductImageUrl($image) {
                 <a
                     href="products.php?category=<?= $categoryLinks['makeup'] ?? '' ?>"
                     class="category-card makeup"
-                    style="
-                        text-decoration: none;
-                        color: inherit;
-                        background-image:
-                            linear-gradient(rgba(0,0,0,0.15), rgba(172,172,172,0.35)),
-                            url('assets/images/lipstick.jpg');
-                        background-size: cover;
-                        background-position: center;
-                    "
                 >
 
                     <div class="category-content">
@@ -451,15 +348,6 @@ function getProductImageUrl($image) {
                 <a
                     href="products.php?category=<?= $categoryLinks['fragrance'] ?? '' ?>"
                     class="category-card fragrance"
-                    style="
-                        text-decoration: none;
-                        color: inherit;
-                        background-image:
-                            linear-gradient(rgba(0,0,0,0.15), rgba(172,172,172,0.35)),
-                            url('assets/images/perfume.jpg');
-                        background-size: cover;
-                        background-position: center;
-                    "
                 >
 
                     <div class="category-content">
@@ -472,7 +360,7 @@ function getProductImageUrl($image) {
 
             </div>
 
-            <div style="text-align: center; margin-top: 30px;">
+            <div class="featured-category-actions">
                 <a href="products.php" class="secondary-btn">
                     View All Categories
                 </a>
@@ -510,7 +398,6 @@ function getProductImageUrl($image) {
                             <a
                                 href="product-details.php?id=<?= (int)$product['id'] ?>"
                                 class="featured-product-link"
-                                style="display: block; color: inherit; text-decoration: none;"
                             >
 
                                 <div class="product-image">
@@ -520,15 +407,13 @@ function getProductImageUrl($image) {
                                         <img
                                             src="<?= htmlspecialchars($productImage, ENT_QUOTES, 'UTF-8') ?>"
                                             alt="<?= htmlspecialchars($product['name'], ENT_QUOTES, 'UTF-8') ?>"
-                                            style="width: 100%; height: 100%; object-fit: cover;"
-                                            onerror="this.style.display='none'; this.nextElementSibling.style.display='block';"
+                                            class="featured-product-image"
+                                            data-image-fallback
                                         >
 
                                     <?php endif; ?>
 
-                                    <div
-                                        style="display: <?= $productImage !== '' ? 'none' : 'block' ?>; text-align: center; padding: 40px; color: #8b5e62;"
-                                    >
+                                    <div class="featured-product-placeholder" <?= $productImage !== '' ? 'hidden' : '' ?>>
                                         VELOURA
                                     </div>
 
@@ -552,7 +437,7 @@ function getProductImageUrl($image) {
 
                             </a>
 
-                            <div style="padding: 0 15px 15px;">
+                            <div class="featured-product-actions">
 
                                 <form method="POST" action="cart.php">
 
@@ -577,7 +462,6 @@ function getProductImageUrl($image) {
                                     <button
                                         type="submit"
                                         class="add-to-cart"
-                                        style="width: 100%;"
                                     >
                                         Add to Cart
                                     </button>
@@ -586,7 +470,7 @@ function getProductImageUrl($image) {
 
                                 <a
                                     href="product-details.php?id=<?= (int)$product['id'] ?>"
-                                    style="display: block; text-align: center; margin-top: 10px; color: #8b5e62; text-decoration: none;"
+                                    class="featured-product-details-link"
                                 >
                                     View Details
                                 </a>
@@ -605,7 +489,7 @@ function getProductImageUrl($image) {
 
             </div>
 
-            <div style="text-align: center; margin-top: 35px;">
+            <div class="featured-products-cta">
                 <a href="products.php" class="primary-btn">
                     Shop All Products
                 </a>

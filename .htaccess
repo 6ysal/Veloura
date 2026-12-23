@@ -1,6 +1,9 @@
 Options -Indexes
-
 <IfModule mod_rewrite.c>
     RewriteEngine On
-    RewriteRule ^vendor(?:/|$) - [F,NC,L]
+    RewriteRule ^(?:config|database|docs|tests|tools|vendor|private-runtime|\.git)(?:/|$) - [F,END,NC]
+    RewriteRule (?:^|/)(?:\.env|composer\.(?:json|lock)|.*\.(?:sql|log|patch|bak))$ - [F,END,NC]
 </IfModule>
+<FilesMatch "^(?:\.env|mailer\.local\.php|database\.php)$">
+    Require all denied
+</FilesMatch>

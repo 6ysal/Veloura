@@ -4,15 +4,12 @@ startAppSession();
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../app/validation.php';
+require_once __DIR__ . '/../app/orders.php';
 
 $userId = requireActiveAccount($pdo, "../app/auth/login.php");
 
-if (empty($_SESSION["csrf_token"])) {
-    $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
-}
-
 $profileStmt = $pdo->prepare("
-    SELECT full_name, email, phone, store_credit
+    SELECT id, full_name, email, phone, store_credit, role, status, email_verified_at
     FROM users
     WHERE id = :user_id
     LIMIT 1
@@ -25,50 +22,164 @@ if (!$profile) {
     exit("User profile not found.");
 }
 
-$message = "";
-$error = "";
+$profileFlash = null;
+$profileFormValues = null;
+
+$redirectProfileWithFlash = static function (string $type, string $text): void {
+    $_SESSION["profile_flash"] = [
+        "type" => $type === "error" ? "error" : "success",
+        "message" => $text
+    ];
+    header("Location: profile.php", true, 303);
+    exit;
+};
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $name = $_POST["full_name"] ?? "";
-    $phone = $_POST["phone"] ?? "";
+    unset($_SESSION["profile_flash"]);
+    $action = $_POST["action"] ?? null;
     $csrfToken = $_POST["csrf_token"] ?? "";
 
-    $name = is_string($name) ? trim($name) : "";
-    $phone = is_string($phone) ? $phone : "";
+    if (!appCsrfTokenMatches($csrfToken)) {
+        unset($_SESSION["pending_order_cancellation"]);
+        $redirectProfileWithFlash("error", "Your session expired. Please refresh the page and try again.");
+    }
 
-    if (!is_string($csrfToken) || !hash_equals($_SESSION["csrf_token"], $csrfToken)) {
-        $error = "Your session expired. Please refresh the page and try again.";
-    } elseif (preg_match('/\A.{1,150}\z/us', $name) !== 1) {
-        $error = "Enter a valid name.";
-    } elseif (!isValidEgyptianMobileNumber($phone)) {
-        $error = "Please enter a valid 11-digit Egyptian mobile number starting with 010, 011, 012 or 015.";
-    } else {
-        $profile["full_name"] = $name;
-        $profile["phone"] = $phone;
+    if ($action === "sign_out_all_devices") {
+        $sessionRole = $_SESSION["user_role"] ?? null;
+        $sessionVersion = $_SESSION["session_version"] ?? null;
+        if (!is_string($sessionRole) || !is_int($sessionVersion)) {
+            invalidateAppSessionForUnknownReason();
+        }
 
         try {
-            $updateStmt = $pdo->prepare("
-                UPDATE users
-                SET full_name = :full_name, phone = :phone
-                WHERE id = :user_id
-            ");
-            $updateStmt->execute([
-                "full_name" => $name,
-                "phone" => $phone,
-                "user_id" => $userId
-            ]);
-
-            $_SESSION["user_name"] = $name;
-            $message = "Your profile has been updated.";
-        } catch (PDOException $e) {
-            error_log("Profile update failed: " . $e->getMessage());
-            $error = "We couldn't update your profile right now. Please try again later.";
+            revokeCurrentAppUserSessions($pdo, $userId, $sessionRole, $sessionVersion);
+        } catch (AppSessionStateChangedException) {
+            invalidateAppSessionForUnknownReason();
+        } catch (Throwable $exception) {
+            error_log("Sign out of all devices failed: " . get_class($exception));
+            $redirectProfileWithFlash("error", "We couldn't sign you out of all devices right now. Please try again.");
         }
+        redirectAppSessionToLoginWithNotice(APP_SESSION_ALL_DEVICES_SUCCESS_MESSAGE);
+    }
+
+    elseif ($action === "cancel_order") {
+        $orderId = filter_var($_POST["order_id"] ?? null, FILTER_VALIDATE_INT);
+        if (!$orderId || $orderId < 1) {
+            unset($_SESSION["pending_order_cancellation"]);
+            $redirectProfileWithFlash("error", "That order cannot be cancelled.");
+        }
+
+        if (($_POST["cancel_confirmed"] ?? "") !== "1") {
+            try {
+                $checkStmt = $pdo->prepare("
+                    SELECT id, user_id, order_status, payment_method, payment_status,
+                           UNIX_TIMESTAMP(created_at) AS created_epoch
+                    FROM orders
+                    WHERE id = :order_id AND user_id = :user_id
+                    LIMIT 1
+                ");
+                $checkStmt->execute(["order_id" => (int) $orderId, "user_id" => $userId]);
+                $order = $checkStmt->fetch(PDO::FETCH_ASSOC);
+            } catch (Throwable $exception) {
+                error_log("Customer cancellation confirmation lookup failed: " . get_class($exception));
+                $redirectProfileWithFlash("error", "We couldn't confirm this order right now. Please try again.");
+            }
+
+            if (!$order) {
+                unset($_SESSION["pending_order_cancellation"]);
+                $redirectProfileWithFlash("error", "That order cannot be cancelled.");
+            }
+            if (!appAuthorizationCustomerCanCancelOrder($profile, $order, time())) {
+                unset($_SESSION["pending_order_cancellation"]);
+                $redirectProfileWithFlash("error", "This order can't be cancelled in its current state.");
+            }
+
+            $_SESSION["pending_order_cancellation"] = (int) $orderId;
+            header("Location: profile.php", true, 303);
+            exit;
+        }
+
+        unset($_SESSION["pending_order_cancellation"]);
+        try {
+            $pdo->beginTransaction();
+            $cancelled = cancelAppOrderWithinTransaction($pdo, (int) $orderId, $userId, "customer");
+            $pdo->commit();
+            $successMessage = $cancelled["refunded_store_credit"]
+                ? "Your order was cancelled successfully. "
+                    . number_format((float) $cancelled["final_amount"], 2) . " EGP was returned to your Store Credit."
+                : "Your order was cancelled successfully. No payment refund was due.";
+            $redirectProfileWithFlash("success", $successMessage);
+        } catch (DomainException $exception) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $redirectProfileWithFlash("error", $exception->getMessage());
+        } catch (Throwable $exception) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log("Customer order cancellation failed: " . get_class($exception));
+            $redirectProfileWithFlash("error", "We couldn't cancel this order right now. Please try again.");
+        }
+    }
+
+    elseif ($action === "dismiss_cancel_order") {
+        $orderId = filter_var($_POST["order_id"] ?? null, FILTER_VALIDATE_INT);
+        if ($orderId && (int) ($_SESSION["pending_order_cancellation"] ?? 0) === (int) $orderId) {
+            unset($_SESSION["pending_order_cancellation"]);
+        }
+        header("Location: profile.php", true, 303);
+        exit;
+    }
+
+    elseif ($action === "update_profile") {
+        $name = $_POST["full_name"] ?? "";
+        $phone = $_POST["phone"] ?? "";
+        $name = is_string($name) ? trim($name) : "";
+        $phone = is_string($phone) ? $phone : "";
+
+        if (preg_match('/\A.{1,150}\z/us', $name) !== 1) {
+            $_SESSION["profile_form_values"] = ["full_name" => $name, "phone" => $phone];
+            $redirectProfileWithFlash("error", "Enter a valid name.");
+        }
+        if (!isValidEgyptianMobileNumber($phone)) {
+            $_SESSION["profile_form_values"] = ["full_name" => $name, "phone" => $phone];
+            $redirectProfileWithFlash("error", "Please enter a valid 11-digit Egyptian mobile number starting with 010, 011, 012 or 015.");
+        }
+
+        try {
+            $updateStmt = $pdo->prepare("UPDATE users SET full_name = :full_name, phone = :phone WHERE id = :user_id");
+            $updateStmt->execute(["full_name" => $name, "phone" => $phone, "user_id" => $userId]);
+            $_SESSION["user_name"] = $name;
+            unset($_SESSION["profile_form_values"]);
+            $redirectProfileWithFlash("success", "Your profile has been updated.");
+        } catch (PDOException $exception) {
+            error_log("Profile update failed: " . get_class($exception));
+            $_SESSION["profile_form_values"] = ["full_name" => $name, "phone" => $phone];
+            $redirectProfileWithFlash("error", "We couldn't update your profile right now. Please try again later.");
+        }
+    }
+
+    else {
+        unset($_SESSION["pending_order_cancellation"]);
+        $redirectProfileWithFlash("error", "That request is not available.");
+    }
+}
+
+if ($_SERVER["REQUEST_METHOD"] === "GET") {
+    $profileFlash = $_SESSION["profile_flash"] ?? null;
+    unset($_SESSION["profile_flash"]);
+    $profileFormValues = $_SESSION["profile_form_values"] ?? null;
+    unset($_SESSION["profile_form_values"]);
+    if (is_array($profileFormValues)) {
+        $profile["full_name"] = (string) ($profileFormValues["full_name"] ?? $profile["full_name"]);
+        $profile["phone"] = (string) ($profileFormValues["phone"] ?? $profile["phone"]);
     }
 }
 
 $ordersStmt = $pdo->prepare("
-    SELECT id, final_amount, payment_method, payment_status, order_status, created_at
+    SELECT id, user_id, final_amount, payment_method, payment_status, order_status,
+           created_at, UNIX_TIMESTAMP(created_at) AS created_epoch
     FROM orders
     WHERE user_id = :user_id
     ORDER BY created_at DESC, id DESC
@@ -76,6 +187,21 @@ $ordersStmt = $pdo->prepare("
 $ordersStmt->execute(["user_id" => $userId]);
 $orders = $ordersStmt->fetchAll();
 
+$pendingCancellationOrder = null;
+$pendingOrderId = filter_var($_SESSION["pending_order_cancellation"] ?? null, FILTER_VALIDATE_INT);
+if ($pendingOrderId) {
+    foreach ($orders as $order) {
+        if ((int) $order["id"] === (int) $pendingOrderId) {
+            if (appAuthorizationCustomerCanCancelOrder($profile, $order, time())) {
+                $pendingCancellationOrder = $order;
+            }
+            break;
+        }
+    }
+    if ($pendingCancellationOrder === null) {
+        unset($_SESSION["pending_order_cancellation"]);
+    }
+}
 $orderItems = [];
 if (!empty($orders)) {
     $orderPlaceholders = [];
@@ -123,6 +249,7 @@ $orderStatusSteps = [
     <title>My Profile | VELOURA</title>
     <link rel="stylesheet" href="assets/css/style.css?v=2">
     <script src="assets/js/egyptian-mobile-validation.js" defer></script>
+    <script src="assets/js/session-security.js?v=3" defer></script>
 </head>
 <body>
 
@@ -136,15 +263,10 @@ $orderStatusSteps = [
             <p>Manage your personal information and account details.</p>
         </div>
 
-        <?php if ($message !== ""): ?>
-            <p class="profile-feedback" role="status">
-                <?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8') ?>
-            </p>
-        <?php endif; ?>
-
-        <?php if ($error !== ""): ?>
-            <p class="profile-feedback profile-error" role="alert">
-                <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
+        <?php if (is_array($profileFlash) && isset($profileFlash["message"])): ?>
+            <p class="profile-feedback<?= ($profileFlash["type"] ?? "") === "error" ? " profile-error" : "" ?>"
+                role="<?= ($profileFlash["type"] ?? "") === "error" ? "alert" : "status" ?>">
+                <?= htmlspecialchars((string) $profileFlash["message"], ENT_QUOTES, 'UTF-8') ?>
             </p>
         <?php endif; ?>
 
@@ -171,6 +293,7 @@ $orderStatusSteps = [
                 <p>Keep your account details up to date.</p>
 
                 <form method="POST" action="profile.php" class="profile-form">
+                    <input type="hidden" name="action" value="update_profile">
                     <input
                         type="hidden"
                         name="csrf_token"
@@ -231,6 +354,105 @@ $orderStatusSteps = [
                 <a class="profile-back-link" href="products.php">Continue shopping</a>
             </section>
         </div>
+
+        <section class="profile-security-card" aria-labelledby="profile-security-heading">
+            <div class="profile-security-copy">
+                <p class="profile-security-eyebrow">ACCOUNT SECURITY</p>
+                <h2 id="profile-security-heading">Account Security</h2>
+                <p>Manage your account sessions and protect your account.</p>
+            </div>
+
+            <div class="profile-security-action">
+                <h3>Sign out of all devices</h3>
+                <p>Sign out of your account on all devices, including this one. You will need to sign in again.</p>
+                <form
+                    id="sign-out-all-devices-form"
+                    method="POST"
+                    action="profile.php"
+                    data-sign-out-all-devices
+                >
+                    <input
+                        type="hidden"
+                        name="csrf_token"
+                        value="<?= htmlspecialchars($_SESSION["csrf_token"], ENT_QUOTES, 'UTF-8') ?>"
+                    >
+                    <input type="hidden" name="action" value="sign_out_all_devices">
+                    <button type="submit" class="profile-security-button">SIGN OUT OF ALL DEVICES</button>
+                </form>
+            </div>
+        </section>
+
+        <dialog
+            class="profile-security-dialog"
+            id="sign-out-all-devices-dialog"
+            aria-labelledby="sign-out-all-devices-title"
+            aria-describedby="sign-out-all-devices-description"
+        >
+            <h2 id="sign-out-all-devices-title">Sign out of all devices?</h2>
+            <p id="sign-out-all-devices-description">
+                This will end all your active sessions, including your current session.
+            </p>
+            <div class="profile-security-dialog-actions">
+                <button type="button" class="profile-security-cancel" data-dialog-cancel>Cancel</button>
+                <button
+                    type="submit"
+                    class="profile-security-confirm"
+                    form="sign-out-all-devices-form"
+                    data-dialog-confirm
+                >Sign Out</button>
+            </div>
+        </dialog>
+
+        <dialog
+            class="profile-security-dialog"
+            id="cancel-order-dialog"
+            aria-labelledby="cancel-order-title"
+            aria-describedby="cancel-order-description"
+        >
+            <h2 id="cancel-order-title">Cancel this order?</h2>
+            <p id="cancel-order-description"></p>
+            <div class="profile-security-dialog-actions">
+                <button type="button" class="profile-security-cancel" data-cancel-order-keep>Keep Order</button>
+                <button type="button" class="profile-security-confirm" data-cancel-order-confirm>
+                    Confirm Cancellation
+                </button>
+            </div>
+        </dialog>
+
+        <?php if ($pendingCancellationOrder !== null): ?>
+            <?php
+            $pendingRefund = $pendingCancellationOrder["payment_method"] === "store_credit"
+                && $pendingCancellationOrder["payment_status"] === "paid";
+            ?>
+            <section class="profile-cancel-fallback" aria-labelledby="cancel-order-fallback-title">
+                <h2 id="cancel-order-fallback-title">Cancel order #<?= (int) $pendingCancellationOrder["id"] ?>?</h2>
+                <?php if ($pendingRefund): ?>
+                    <p><?= number_format((float) $pendingCancellationOrder["final_amount"], 2) ?> EGP will be refunded to your Store Credit.</p>
+                <?php elseif (
+                    $pendingCancellationOrder["payment_method"] === "cash_on_delivery"
+                    && $pendingCancellationOrder["payment_status"] === "pending"
+                ): ?>
+                    <p>This Cash on Delivery order is unpaid; no payment refund is due.</p>
+                <?php else: ?>
+                    <p>No payment refund is due. This action cannot be undone.</p>
+                <?php endif; ?>
+                <div class="profile-security-dialog-actions">
+                    <form method="POST" action="profile.php">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION["csrf_token"], ENT_QUOTES, 'UTF-8') ?>">
+                        <input type="hidden" name="action" value="dismiss_cancel_order">
+                        <input type="hidden" name="order_id" value="<?= (int) $pendingCancellationOrder["id"] ?>">
+                        <button type="submit" class="profile-security-cancel">Keep Order</button>
+                    </form>
+                    <form method="POST" action="profile.php">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION["csrf_token"], ENT_QUOTES, 'UTF-8') ?>">
+                        <input type="hidden" name="action" value="cancel_order">
+                        <input type="hidden" name="order_id" value="<?= (int) $pendingCancellationOrder["id"] ?>">
+                        <input type="hidden" name="cancel_confirmed" value="1">
+                        <button type="submit" class="profile-security-confirm">Confirm Cancellation</button>
+                    </form>
+                </div>
+            </section>
+        <?php endif; ?>
 
         <section class="profile-orders">
             <div class="profile-orders-heading">
@@ -303,15 +525,21 @@ $orderStatusSteps = [
                             </ul>
 
                             <div class="profile-order-footer">
-                                <span>
-                                    <?= $order["payment_method"] === "store_credit"
-                                        ? "Store credit"
-                                        : "Cash on delivery" ?>
-                                    &middot;
-                                    Payment <?= htmlspecialchars(ucfirst($order["payment_status"]), ENT_QUOTES, 'UTF-8') ?>
-                                </span>
+                                <span><?= htmlspecialchars(appOrderPaymentSummaryLabel($order), ENT_QUOTES, 'UTF-8') ?></span>
                                 <strong><?= number_format((float) $order["final_amount"], 2) ?> EGP</strong>
                             </div>
+                            <?php if (appAuthorizationCustomerCanCancelOrder($profile, $order, time())): ?>
+                                <?php $orderRefundAmount = $order["payment_method"] === "store_credit" && $order["payment_status"] === "paid"
+                                    ? number_format((float) $order["final_amount"], 2, ".", "")
+                                    : "0.00"; ?>
+                                <form class="profile-cancel-order" method="POST" action="profile.php" data-cancel-order data-order-number="<?= (int) $order["id"] ?>" data-refund-amount="<?= htmlspecialchars($orderRefundAmount, ENT_QUOTES, 'UTF-8') ?>" data-payment-method="<?= htmlspecialchars($order["payment_method"], ENT_QUOTES, 'UTF-8') ?>" data-payment-status="<?= htmlspecialchars($order["payment_status"], ENT_QUOTES, 'UTF-8') ?>">
+                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION["csrf_token"], ENT_QUOTES, 'UTF-8') ?>">
+                                    <input type="hidden" name="action" value="cancel_order">
+                                    <input type="hidden" name="order_id" value="<?= (int) $order["id"] ?>">
+                                    <input type="hidden" name="cancel_confirmed" value="0">
+                                    <button type="submit" class="profile-cancel-order-button">Cancel order</button>
+                                </form>
+                            <?php endif; ?>
                         </article>
                     <?php endforeach; ?>
                 </div>

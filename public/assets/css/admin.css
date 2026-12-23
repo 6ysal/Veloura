@@ -1086,6 +1086,11 @@ body.admin-body {
     color: #956f42;
 }
 
+.status-no-payment-due {
+    background: var(--admin-line);
+    color: var(--admin-muted);
+}
+
 .status-inactive,
 .status-blocked,
 .status-cancelled,
@@ -1907,4 +1912,148 @@ body.admin-body {
         scroll-behavior: auto !important;
         transition-duration: 0.01ms !important;
     }
+}
+
+.admin-cancel-dialog {
+    position: fixed;
+    inset: 0;
+    width: min(480px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    margin: auto;
+    overflow: auto;
+    padding: 32px;
+    border: 1px solid var(--admin-line);
+    border-radius: 10px;
+    background: var(--admin-paper);
+    color: var(--admin-brown);
+    box-shadow: 0 24px 65px rgba(56, 43, 41, 0.22);
+}
+
+.admin-cancel-dialog::backdrop {
+    background: rgba(42, 34, 32, 0.52);
+}
+
+.admin-cancel-dialog h2 {
+    margin: 0 0 12px;
+    font-family: Georgia, serif;
+    font-size: 26px;
+    font-weight: normal;
+}
+
+.admin-cancel-dialog p {
+    margin: 0;
+    color: var(--admin-muted);
+    font-size: 14px;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+}
+
+.admin-cancel-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 26px;
+}
+
+.admin-cancel-dialog-actions button {
+    min-height: 42px;
+    padding: 0 18px;
+    border: 1px solid var(--admin-line);
+    border-radius: 5px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+}
+
+.admin-cancel-keep {
+    background: transparent;
+    color: var(--admin-brown);
+}
+
+.admin-cancel-keep:hover {
+    background: var(--admin-cream);
+}
+
+.admin-cancel-confirm {
+    border-color: var(--admin-rose);
+    background: var(--admin-rose);
+    color: var(--admin-white);
+}
+
+.admin-cancel-confirm:hover {
+    border-color: var(--admin-rose-dark);
+    background: var(--admin-rose-dark);
+}
+
+.admin-cancel-dialog-actions button:focus-visible {
+    outline: 3px solid rgba(183, 123, 128, 0.5);
+    outline-offset: 3px;
+}
+
+@media (max-width: 600px) {
+    .admin-cancel-dialog {
+        padding: 26px 22px;
+    }
+
+    .admin-cancel-dialog-actions {
+        flex-direction: column-reverse;
+    }
+
+    .admin-cancel-dialog-actions button {
+        width: 100%;
+    }
+}
+
+.admin-cancel-fallback {
+    margin-top: 20px;
+    padding: 26px 30px;
+    border-left: 3px solid var(--admin-rose);
+}
+
+.admin-cancel-fallback h3 {
+    margin: 0 0 10px;
+    font-family: Georgia, serif;
+    font-size: 22px;
+    font-weight: normal;
+}
+
+.admin-cancel-fallback p {
+    margin: 0;
+    color: var(--admin-muted);
+    line-height: 1.6;
+}
+
+.admin-cancel-fallback-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 20px;
+}
+
+.admin-cancel-fallback-actions form {
+    margin: 0;
+}
+
+.admin-cancel-fallback-actions button {
+    min-height: 42px;
+    padding: 0 18px;
+}
+
+@media (max-width: 600px) {
+    .admin-cancel-fallback {
+        padding: 22px 18px;
+    }
+
+    .admin-cancel-fallback-actions,
+    .admin-cancel-fallback-actions form,
+    .admin-cancel-fallback-actions button {
+        width: 100%;
+    }
+}
+
+.admin-cancel-fallback-actions button:focus-visible {
+    outline: 3px solid rgba(183, 123, 128, 0.5);
+    outline-offset: 3px;
 }

@@ -49,175 +49,7 @@ $availableStock = $notFound ? 0 : (int)$product["stock"];
 
     <link rel="stylesheet" href="assets/css/style.css?v=2">
 
-    <style>
-        .details-page {
-            background: #fbf8f4;
-            min-height: 100vh;
-            padding: 55px 8%;
-        }
-
-        .breadcrumb {
-            font-size: 13px;
-            color: #8a7c75;
-            margin-bottom: 35px;
-        }
-
-        .breadcrumb a {
-            color: #8b5e62;
-            text-decoration: none;
-        }
-
-        .details-container {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 65px;
-            align-items: start;
-            max-width: 1150px;
-            margin: auto;
-        }
-
-        .details-image {
-            background: #f2ebe5;
-            height: 520px;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            overflow: hidden;
-        }
-
-        .details-image img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-        }
-
-        .details-placeholder {
-            font-family: Georgia, serif;
-            font-size: 28px;
-            color: #8b5e62;
-        }
-
-        .details-info {
-            padding-top: 30px;
-        }
-
-        .details-category {
-            color: #b77b80;
-            letter-spacing: 3px;
-            text-transform: uppercase;
-            font-size: 11px;
-        }
-
-        .details-info h1 {
-            color: #382b29;
-            font-family: Georgia, serif;
-            font-weight: 400;
-            font-size: 39px;
-            margin: 18px 0;
-        }
-
-        .details-price {
-            font-size: 23px;
-            color: #8b5e62;
-            font-weight: 600;
-            margin-bottom: 25px;
-        }
-
-        .details-description {
-            color: #6f625e;
-            line-height: 1.9;
-            font-size: 14px;
-            margin-bottom: 25px;
-        }
-
-        .stock-status {
-            font-size: 13px;
-            margin-bottom: 25px;
-        }
-
-        .in-stock {
-            color: #63815d;
-        }
-
-        .out-stock {
-            color: #b44b4b;
-        }
-
-        .quantity-label {
-            display: block;
-            color: #382b29;
-            font-size: 13px;
-            margin-bottom: 10px;
-        }
-
-        .quantity-input {
-            width: 100px;
-            padding: 12px;
-            border: 1px solid #e5d9d1;
-            background: white;
-            border-radius: 4px;
-            font-size: 15px;
-        }
-
-        .add-cart-button {
-            display: block;
-            width: 100%;
-            margin-top: 25px;
-            padding: 16px;
-            background: #8b5e62;
-            color: white;
-            border: none;
-            border-radius: 4px;
-            font-size: 13px;
-            letter-spacing: 1px;
-            cursor: pointer;
-        }
-
-        .add-cart-button:hover {
-            background: #382b29;
-        }
-
-        .add-cart-button:disabled {
-            background: #b9aaa5;
-            cursor: not-allowed;
-        }
-
-        .back-link {
-            display: inline-block;
-            margin-top: 25px;
-            color: #8b5e62;
-            text-decoration: none;
-            font-size: 13px;
-        }
-
-        .not-found {
-            text-align: center;
-            padding: 100px 20px;
-        }
-
-        @media (max-width: 750px) {
-            .details-container {
-                grid-template-columns: 1fr;
-                gap: 20px;
-            }
-
-            .details-image {
-                height: 350px;
-            }
-
-            .details-info {
-                padding-top: 10px;
-            }
-
-            .details-info h1 {
-                font-size: 30px;
-            }
-
-            .details-page {
-                padding: 35px 5%;
-            }
-        }
-    </style>
+    <link rel="stylesheet" href="assets/css/pages.css">
 </head>
 
 <body>
@@ -265,12 +97,11 @@ $availableStock = $notFound ? 0 : (int)$product["stock"];
                     <img
                         src="<?= htmlspecialchars($imageUrl) ?>"
                         alt="<?= htmlspecialchars($product["name"]) ?>"
-                        onerror="this.style.display='none'; this.nextElementSibling.style.display='block';"
+                        data-image-fallback
                     >
                 <?php endif; ?>
 
-                <div class="details-placeholder"
-                     style="<?= $imageUrl !== "" ? 'display:none;' : '' ?>">
+                <div class="details-placeholder" <?= $imageUrl !== "" ? 'hidden' : '' ?>>
                     VELOURA
                 </div>
 
